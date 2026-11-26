@@ -49,11 +49,12 @@ func newSplitTestDialer(t *testing.T, configText string) (transport.StreamDialer
 		mu.Unlock()
 		return conn, nil
 	})
-	providers := NewExtensibleProvider[transport.StreamDialer](base)
-	registerSplitStreamDialer(&providers, "split", providers.NewInstance)
+	registry := NewRegistry()
+	RegisterBase(registry, func(context.Context, Registry, *Config) (transport.StreamDialer, error) { return base, nil })
+	Register(registry, "split", parseSplitStreamDialer)
 	config, err := ParseConfig(configText)
 	require.NoError(t, err)
-	dialer, err := providers.NewInstance(context.Background(), config)
+	dialer, err := NewFromConfig[transport.StreamDialer](context.Background(), registry, config)
 	require.NoError(t, err)
 	return dialer, func() []*writeRecorderConn {
 		mu.Lock()
