@@ -14,7 +14,10 @@
 
 package tlsfrag
 
-import "encoding/binary"
+import (
+	"bytes"
+	"encoding/binary"
+)
 
 // Client Hello handshake message layout from [RFC 8446]:
 //
@@ -57,12 +60,17 @@ const (
 	sniNameTypeHostName     byte = 0
 )
 
-// SNIFragFunc is a [FragFunc] that splits the TLS Client Hello record in the middle of the host name carried in the
+// SNIFragFunc is a [FragFunc] that splits the TLS Client Hello record inside the host name carried in the
 // [Server Name Indication] (SNI) extension, so that neither of the two resulting records contains the complete server
 // name. Use it with [NewStreamDialerFunc] or [WrapConnFragFunc] to fragment at the SNI without computing the split
 // position by hand, which otherwise depends on the exact Client Hello layout produced by the TLS client in use:
 //
 //	dialer, err := tlsfrag.NewStreamDialerFunc(base, tlsfrag.SNIFragFunc)
+//
+// The split falls in the middle of the host name's second-level domain label, the part censors most often match on.
+// For example, "accounts.google.com" is split into "accounts.goo" and "gle.com", so neither record carries "google"
+// or "google.com". Common two-level public suffixes such as "co.uk" or "com.au" are recognized, so "www.bbc.co.uk"
+// is split inside "bbc". A host name with a single label is split in half.
 //
 // If record is not a Client Hello message, the Client Hello spans more than one record, or it carries no host name in
 // the SNI extension, SNIFragFunc returns 0 and the record is sent unfragmented.
@@ -73,7 +81,39 @@ func SNIFragFunc(record []byte) int {
 	if !ok {
 		return 0
 	}
-	return start + (end-start)/2
+	return start + hostNameSplitPoint(record[start:end])
+}
+
+// hostNameSplitPoint returns how many leading bytes of host belong in the first fragment so that the split falls in
+// the middle of the second-level domain label. The second-level label is the one before the top-level domain, unless
+// the top-level domain is a two-letter country code and that label is a common second-level suffix (as in "co.uk"),
+// in which case the label before it is used. A single-label host is split in half.
+func hostNameSplitPoint(host []byte) int {
+	host = bytes.TrimSuffix(host, []byte("."))
+	labels := bytes.Split(host, []byte("."))
+	if len(labels) < 2 {
+		return len(host) / 2
+	}
+	k := len(labels) - 2
+	if len(labels) >= 3 && len(labels[len(labels)-1]) == 2 && isCommonSecondLevelSuffix(labels[k]) {
+		k--
+	}
+	labelStart := 0
+	for _, l := range labels[:k] {
+		labelStart += len(l) + 1
+	}
+	return labelStart + max(1, len(labels[k])/2)
+}
+
+// isCommonSecondLevelSuffix reports whether label is one of the generic second-level labels that country-code TLDs
+// commonly use for registrations (e.g. "co" in "co.uk", "com" in "com.au", "ne" in "ne.jp"). This is a deliberately
+// small list rather than the full public suffix list, which would add megabytes to a binary.
+func isCommonSecondLevelSuffix(label []byte) bool {
+	switch string(label) {
+	case "co", "com", "net", "org", "edu", "gov", "ac", "or", "ne", "go":
+		return true
+	}
+	return false
 }
 
 // findSNIHostName parses the Client Hello handshake message msg and locates the first host_name entry of the SNI

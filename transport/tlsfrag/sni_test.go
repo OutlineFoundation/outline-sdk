@@ -25,16 +25,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSNIFragFuncSplitsInMiddleOfHostName(t *testing.T) {
+func TestSNIFragFuncSplitsSecondLevelLabel(t *testing.T) {
 	cases := []struct {
-		msg  string
-		exts [][]byte
-		host string
+		msg          string
+		exts         [][]byte
+		host         string
+		want1, want2 string // host name bytes expected in the first and second record
 	}{
 		{
-			msg:  "sni only",
-			exts: [][]byte{sniExtension("example.com")},
-			host: "example.com",
+			msg:   "sni only",
+			exts:  [][]byte{sniExtension("example.com")},
+			host:  "example.com",
+			want1: "exa", want2: "mple.com",
 		},
 		{
 			msg: "sni after other extensions",
@@ -44,7 +46,8 @@ func TestSNIFragFuncSplitsInMiddleOfHostName(t *testing.T) {
 				sniExtension("www.example.com"),
 				extension(10, []byte{0x00, 0x02, 0x00, 0x1d}), // supported_groups
 			},
-			host: "www.example.com",
+			host:  "www.example.com",
+			want1: "www.exa", want2: "mple.com",
 		},
 		{
 			msg: "host_name preceded by unknown name type",
@@ -52,12 +55,32 @@ func TestSNIFragFuncSplitsInMiddleOfHostName(t *testing.T) {
 				serverName(7, []byte("ignored")),
 				serverName(sniNameTypeHostName, []byte("example.org")),
 			))},
-			host: "example.org",
+			host:  "example.org",
+			want1: "exa", want2: "mple.org",
 		},
 		{
-			msg:  "single character host name",
-			exts: [][]byte{sniExtension("a")},
-			host: "a",
+			msg:   "long subdomain prefix",
+			exts:  [][]byte{sniExtension("accounts.google.com")},
+			host:  "accounts.google.com",
+			want1: "accounts.goo", want2: "gle.com",
+		},
+		{
+			msg:   "two-level public suffix",
+			exts:  [][]byte{sniExtension("www.bbc.co.uk")},
+			host:  "www.bbc.co.uk",
+			want1: "www.b", want2: "bc.co.uk",
+		},
+		{
+			msg:   "single character label",
+			exts:  [][]byte{sniExtension("x.com")},
+			host:  "x.com",
+			want1: "x", want2: ".com",
+		},
+		{
+			msg:   "single label host",
+			exts:  [][]byte{sniExtension("localhost")},
+			host:  "localhost",
+			want1: "loca", want2: "lhost",
 		},
 	}
 
@@ -69,10 +92,38 @@ func TestSNIFragFuncSplitsInMiddleOfHostName(t *testing.T) {
 			require.Equal(t, tc.host, string(record[start:end]))
 
 			n := SNIFragFunc(record)
-			require.Equal(t, start+len(tc.host)/2, n)
-			require.Equal(t, tc.host[:len(tc.host)/2], string(record[start:n]))
-			require.Equal(t, tc.host[len(tc.host)/2:], string(record[n:end]))
+			require.Equal(t, tc.want1, string(record[start:n]))
+			require.Equal(t, tc.want2, string(record[n:end]))
 		})
+	}
+}
+
+func TestHostNameSplitPoint(t *testing.T) {
+	cases := []struct {
+		host         string
+		want1, want2 string
+	}{
+		{"google.com", "goo", "gle.com"},
+		{"www.google.com", "www.goo", "gle.com"},
+		{"accounts.google.com", "accounts.goo", "gle.com"},
+		{"static.xx.fbcdn.net", "static.xx.fb", "cdn.net"},
+		{"www.bbc.co.uk", "www.b", "bc.co.uk"},
+		{"www.google.com.hk", "www.goo", "gle.com.hk"},
+		{"www.amazon.co.jp", "www.ama", "zon.co.jp"},
+		{"www.bbc.com", "www.b", "bc.com"},   // "bbc" is the second-level label; TLD is not two letters
+		{"www.co.com", "www.c", "o.com"},     // "co" is the second-level label here, TLD is not two letters
+		{"bbc.co.uk", "b", "bc.co.uk"},       // two-level suffix with no subdomain
+		{"co.uk", "c", "o.uk"},               // nothing before the suffix: split the suffix label itself
+		{"x.com", "x", ".com"},               // one-letter label keeps one byte in the first fragment
+		{"ab.cd", "a", "b.cd"},               // two-letter TLD but no common second-level suffix
+		{"localhost", "loca", "lhost"},       // single label: split in half
+		{"a", "", "a"},                       // degenerate single byte
+		{"example.com.", "exa", "mple.com."}, // trailing dot is ignored
+	}
+	for _, tc := range cases {
+		n := hostNameSplitPoint([]byte(tc.host))
+		require.Equal(t, tc.want1, tc.host[:n], tc.host)
+		require.Equal(t, tc.want2, tc.host[n:], tc.host)
 	}
 }
 
@@ -149,8 +200,10 @@ func TestStreamDialerFuncWithSNIFragFunc(t *testing.T) {
 	frag2 := constructTLSRecord(t, layers.TLSHandshake, 0x0301, payload[n:])
 	require.Equal(t, net.Buffers{append(frag1, frag2...), req}, inner.bufs)
 	require.True(t, len(frag1) > 0 && len(frag2) > 0)
-	require.Equal(t, "examp", string(frag1[len(frag1)-5:]))
-	require.Contains(t, string(frag2), "le.com")
+	require.Equal(t, "exa", string(frag1[len(frag1)-3:]))
+	require.Contains(t, string(frag2), "mple.com")
+	require.NotContains(t, string(frag1), host)
+	require.NotContains(t, string(frag2), host)
 }
 
 // Private test helpers
