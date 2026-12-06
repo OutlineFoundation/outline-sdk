@@ -19,6 +19,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"strings"
 	"testing"
 
 	"github.com/google/gopacket/layers"
@@ -103,27 +104,133 @@ func TestHostNameSplitPoint(t *testing.T) {
 		host         string
 		want1, want2 string
 	}{
+		// Common shapes: the split lands in the middle of the registrable domain's first label.
 		{"google.com", "goo", "gle.com"},
+		{"example.com", "exa", "mple.com"},
 		{"www.google.com", "www.goo", "gle.com"},
 		{"accounts.google.com", "accounts.goo", "gle.com"},
 		{"static.xx.fbcdn.net", "static.xx.fb", "cdn.net"},
+		{"a.b.c.d.example.com", "a.b.c.d.exa", "mple.com"},
+		{"cdn.example.com.cdn.cloudflare.net", "cdn.example.com.cdn.cloud", "flare.net"},
+
+		// Label lengths: odd lengths round down, short labels keep at least one byte in the first fragment.
+		{"youtube.com", "you", "tube.com"},
+		{"github.com", "git", "hub.com"},
+		{"www.bbc.com", "www.b", "bc.com"},
+		{"vk.com", "v", "k.com"},
+		{"x.com", "x", ".com"}, // one-letter label: cannot be split, but the TLD is separated from it
+		{"a.co.uk", "a", ".co.uk"},
+		{strings.Repeat("a", 63) + ".com", strings.Repeat("a", 31), strings.Repeat("a", 32) + ".com"},
+
+		// Two-letter TLDs with a common second-level suffix: step over the suffix label.
 		{"www.bbc.co.uk", "www.b", "bc.co.uk"},
+		{"bbc.co.uk", "b", "bc.co.uk"},
+		{"ab.co.uk", "a", "b.co.uk"},
+		{"example.co.uk", "exa", "mple.co.uk"},
 		{"www.google.com.hk", "www.goo", "gle.com.hk"},
+		{"www.example.com.cn", "www.exa", "mple.com.cn"},
+		{"example.com.br", "exa", "mple.com.br"},
 		{"www.amazon.co.jp", "www.ama", "zon.co.jp"},
-		{"www.bbc.com", "www.b", "bc.com"},   // "bbc" is the second-level label; TLD is not two letters
-		{"www.co.com", "www.c", "o.com"},     // "co" is the second-level label here, TLD is not two letters
-		{"bbc.co.uk", "b", "bc.co.uk"},       // two-level suffix with no subdomain
-		{"co.uk", "c", "o.uk"},               // nothing before the suffix: split the suffix label itself
-		{"x.com", "x", ".com"},               // one-letter label keeps one byte in the first fragment
-		{"ab.cd", "a", "b.cd"},               // two-letter TLD but no common second-level suffix
-		{"localhost", "loca", "lhost"},       // single label: split in half
-		{"a", "", "a"},                       // degenerate single byte
-		{"example.com.", "exa", "mple.com."}, // trailing dot is ignored
+		{"example.ac.uk", "exa", "mple.ac.uk"},
+		{"example.or.jp", "exa", "mple.or.jp"},
+		{"example.ne.jp", "exa", "mple.ne.jp"},
+		{"example.go.jp", "exa", "mple.go.jp"},
+		{"example.gov.uk", "exa", "mple.gov.uk"},
+		{"example.org.uk", "exa", "mple.org.uk"},
+		{"example.edu.au", "exa", "mple.edu.au"},
+		{"example.net.au", "exa", "mple.net.au"},
+		{"www.example.gov.uk", "www.exa", "mple.gov.uk"},
+		{"example.com.de", "exa", "mple.com.de"}, // private suffix, but the same rule applies
+		{"co.uk", "c", "o.uk"},                   // nothing before the suffix: split the suffix label itself
+
+		// Two-letter TLDs without a common second-level suffix: the label before the TLD is the one that matters.
+		{"ab.cd", "a", "b.cd"},
+		{"mail.ab.cd", "mail.a", "b.cd"},
+		{"example.io", "exa", "mple.io"},
+		{"sub.example.co", "sub.exa", "mple.co"}, // .co is Colombia's TLD, not a suffix label here
+		{"example.de", "exa", "mple.de"},
+
+		// A suffix-list label is only special directly under a two-letter TLD.
+		{"www.co.com", "www.c", "o.com"},
+		{"www.example.gov", "www.exa", "mple.gov"},
+		{"co.example.com", "co.exa", "mple.com"},
+		{"gov.example.com", "gov.exa", "mple.com"},
+		{"example.museum", "exa", "mple.museum"},
+		{"sub.example.dev", "sub.exa", "mple.dev"},
+
+		// Characters: hyphens, digits, punycode and upper case are plain bytes.
+		{"my-site.com", "my-", "site.com"},
+		{"ab-cd.com", "ab", "-cd.com"},
+		{"123.com", "1", "23.com"},
+		{"xn--80ak6aa92e.com", "xn--80a", "k6aa92e.com"},
+		{"xn--mnchen-3ya.de", "xn--mnc", "hen-3ya.de"},
+		{"EXAMPLE.COM", "EXA", "MPLE.COM"},
+
+		// Trailing dot is ignored.
+		{"example.com.", "exa", "mple.com."},
+		{"www.example.com.", "www.exa", "mple.com."},
+		{"www.example.co.uk.", "www.exa", "mple.co.uk."},
+		{"example.", "exa", "mple."},
+
+		// Single label: split in half.
+		{"localhost", "loca", "lhost"},
+		{"a", "", "a"},
 	}
 	for _, tc := range cases {
-		n := hostNameSplitPoint([]byte(tc.host))
-		require.Equal(t, tc.want1, tc.host[:n], tc.host)
-		require.Equal(t, tc.want2, tc.host[n:], tc.host)
+		t.Run(tc.host, func(t *testing.T) {
+			n := hostNameSplitPoint([]byte(tc.host))
+			require.Equal(t, tc.want1, tc.host[:n])
+			require.Equal(t, tc.want2, tc.host[n:])
+		})
+	}
+}
+
+// TestHostNameSplitPointUnideal pins the behavior for host names where the split does not land inside the label a
+// censor is most likely to match on. The rule is deliberately simple (a fixed list of second-level suffix labels
+// instead of the public suffix list, exact-case matching, no validation), so these inputs are handled consistently
+// and without panicking, but not ideally. They document the trade-off, not a requirement: if the rule changes, update
+// the expectations here.
+func TestHostNameSplitPointUnideal(t *testing.T) {
+	cases := []struct {
+		host         string
+		want1, want2 string
+	}{
+		// Public suffixes under a generic TLD are not recognized, so the customer's label survives intact.
+		{"example.co.com", "example.c", "o.com"},
+		{"example.us.com", "example.u", "s.com"},
+		{"example.github.io", "example.git", "hub.io"},
+		{"myapp.herokuapp.com", "myapp.hero", "kuapp.com"},
+		{"example.blogspot.com", "example.blog", "spot.com"},
+		{"s3.amazonaws.com", "s3.amaz", "onaws.com"},
+		{"raw.githubusercontent.com", "raw.githubus", "ercontent.com"},
+
+		// Country-code second-level suffixes outside the small list: the suffix label gets split instead.
+		{"www.example.gob.mx", "www.example.g", "ob.mx"},
+		{"example.gouv.fr", "example.go", "uv.fr"},
+		{"example.ltd.uk", "example.l", "td.uk"},
+		{"example.in.ua", "example.i", "n.ua"},
+		{"www.example.pvt.k12.ma.us", "www.example.pvt.k12.m", "a.us"},
+
+		// The suffix list is matched case-sensitively.
+		{"WWW.BBC.CO.UK", "WWW.BBC.C", "O.UK"},
+
+		// Nothing but a suffix: there is no better label to pick, so an arbitrary one is split.
+		{"www.co.uk", "w", "ww.co.uk"},
+
+		// Malformed or non-DNS names are not validated; they split somewhere and never panic.
+		{"192.168.0.1", "192.168.0", ".1"},
+		{"::1", ":", ":1"},
+		{"example..com", "example..", "com"},
+		{".com", ".", "com"},
+		{".", "", "."},
+		{"", "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.host, func(t *testing.T) {
+			n := hostNameSplitPoint([]byte(tc.host))
+			require.Equal(t, tc.want1, tc.host[:n])
+			require.Equal(t, tc.want2, tc.host[n:])
+		})
 	}
 }
 
