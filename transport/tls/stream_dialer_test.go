@@ -22,12 +22,14 @@ import (
 	stdTLS "crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"math/big"
 	"io"
 	"log"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -188,6 +190,130 @@ func TestWithALPN(t *testing.T) {
 	require.Equal(t, []string{"h2", "http/1.1"}, cfg.NextProtos)
 }
 
+func TestCurvePreferences_ExcludesX25519AndP256(t *testing.T) {
+	require.NotContains(t, curvePreferences, stdTLS.X25519)
+	require.NotContains(t, curvePreferences, stdTLS.CurveP256)
+	require.Contains(t, curvePreferences, stdTLS.X25519MLKEM768)
+}
+
+// serveTrustedTLS starts a local TLS server with the given key exchange groups and a certificate
+// chain the returned verifier trusts. An empty curves list uses the Go defaults.
+func serveTrustedTLS(t *testing.T, curves ...stdTLS.CurveID) (addr string, verifier *StandardCertVerifier) {
+	t.Helper()
+	addr, verifier, _ = serveTrustedTLSRecordingHello(t, curves...)
+	return addr, verifier
+}
+
+// serveTrustedTLSRecordingHello is like serveTrustedTLS and also returns a function that reports
+// the key exchange groups advertised in the most recent ClientHello.
+func serveTrustedTLSRecordingHello(t *testing.T, curves ...stdTLS.CurveID) (addr string, verifier *StandardCertVerifier, lastHelloCurves func() []stdTLS.CurveID) {
+	t.Helper()
+	now := time.Now()
+	rootCA, rootKey := createRootCA(t)
+	leafCert, leafKey := createLeafCert(t,
+		[]string{"localhost"},
+		[]net.IP{net.ParseIP("127.0.0.1")},
+		rootCA, rootKey,
+		now.Add(-time.Hour), now.Add(time.Hour),
+	)
+	rootPool := x509.NewCertPool()
+	rootPool.AddCert(rootCA)
+
+	var mu sync.Mutex
+	var helloCurves []stdTLS.CurveID
+	addr = serveTLSHandshakesWithConfig(t, &stdTLS.Config{
+		Certificates:     []stdTLS.Certificate{{Certificate: [][]byte{leafCert.Raw}, PrivateKey: leafKey}},
+		CurvePreferences: curves,
+		GetConfigForClient: func(chi *stdTLS.ClientHelloInfo) (*stdTLS.Config, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			helloCurves = slices.Clone(chi.SupportedCurves)
+			return nil, nil
+		},
+	})
+	host, _, err := net.SplitHostPort(addr)
+	require.NoError(t, err)
+	lastHelloCurves = func() []stdTLS.CurveID {
+		mu.Lock()
+		defer mu.Unlock()
+		return helloCurves
+	}
+	return addr, &StandardCertVerifier{CertificateName: host, Roots: rootPool}, lastHelloCurves
+}
+
+func TestCurvePreferences_NotAdvertised(t *testing.T) {
+	addr, verifier, helloCurves := serveTrustedTLSRecordingHello(t)
+
+	sd, err := NewStreamDialer(&transport.TCPDialer{}, WithCertVerifier(verifier))
+	require.NoError(t, err)
+	conn, err := sd.DialStream(context.Background(), addr)
+	require.NoError(t, err)
+	conn.Close()
+
+	advertised := helloCurves()
+	require.NotEmpty(t, advertised)
+	require.NotContains(t, advertised, stdTLS.X25519)
+	require.NotContains(t, advertised, stdTLS.CurveP256)
+	require.Contains(t, advertised, stdTLS.X25519MLKEM768)
+}
+
+func TestCurvePreferences_HybridPreferred(t *testing.T) {
+	// Server with Go defaults, which include X25519 and P-256.
+	addr, verifier := serveTrustedTLS(t)
+
+	sd, err := NewStreamDialer(&transport.TCPDialer{}, WithCertVerifier(verifier))
+	require.NoError(t, err)
+	conn, err := sd.DialStream(context.Background(), addr)
+	require.NoError(t, err)
+	defer conn.Close()
+	require.Equal(t, stdTLS.X25519MLKEM768, conn.(streamConn).ConnectionState().CurveID)
+}
+
+func TestCurvePreferences_ServerWithoutHybridFallsBack(t *testing.T) {
+	// The server prefers X25519 but we never offer it, so it falls back to P-384.
+	addr, verifier := serveTrustedTLS(t, stdTLS.X25519, stdTLS.CurveP256, stdTLS.CurveP384)
+
+	sd, err := NewStreamDialer(&transport.TCPDialer{}, WithCertVerifier(verifier))
+	require.NoError(t, err)
+	conn, err := sd.DialStream(context.Background(), addr)
+	require.NoError(t, err)
+	defer conn.Close()
+	require.Equal(t, stdTLS.CurveP384, conn.(streamConn).ConnectionState().CurveID)
+}
+
+func TestCurvePreferences_ServerWithOnlyExcludedGroupsFails(t *testing.T) {
+	for _, curve := range []stdTLS.CurveID{stdTLS.X25519, stdTLS.CurveP256} {
+		t.Run(curve.String(), func(t *testing.T) {
+			addr, verifier := serveTrustedTLS(t, curve)
+
+			sd, err := NewStreamDialer(&transport.TCPDialer{}, WithCertVerifier(verifier))
+			require.NoError(t, err)
+			conn, err := sd.DialStream(context.Background(), addr)
+			require.Error(t, err)
+			require.Nil(t, conn)
+		})
+	}
+}
+
+func TestCurvePreferences_ResumedSession(t *testing.T) {
+	addr, verifier := serveTrustedTLS(t)
+	cache := stdTLS.NewLRUClientSessionCache(1)
+
+	sd, err := NewStreamDialer(&transport.TCPDialer{}, WithCertVerifier(verifier), WithSessionCache(cache))
+	require.NoError(t, err)
+	for i, wantResumed := range []bool{false, true} {
+		conn, err := sd.DialStream(context.Background(), addr)
+		require.NoError(t, err, "dial %d", i)
+		state := conn.(streamConn).ConnectionState()
+		require.Equal(t, wantResumed, state.DidResume, "dial %d", i)
+		require.Equal(t, stdTLS.X25519MLKEM768, state.CurveID, "dial %d", i)
+		// Read the server's post-handshake session ticket so the cache is refreshed.
+		conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		conn.Read(make([]byte, 1))
+		conn.Close()
+	}
+}
+
 // Make sure there are no connection leakage in DialStream
 func TestDialStreamCloseInnerConnOnError(t *testing.T) {
 	inner := &connCounterDialer{base: &transport.TCPDialer{}}
@@ -214,9 +340,14 @@ type countedStreamConn struct {
 
 func serveTLSHandshakes(t *testing.T, cert stdTLS.Certificate) string {
 	t.Helper()
+	return serveTLSHandshakesWithConfig(t, &stdTLS.Config{Certificates: []stdTLS.Certificate{cert}})
+}
+
+func serveTLSHandshakesWithConfig(t *testing.T, tlsConfig *stdTLS.Config) string {
+	t.Helper()
 
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
-	srv.TLS = &stdTLS.Config{Certificates: []stdTLS.Certificate{cert}}
+	srv.TLS = tlsConfig
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
