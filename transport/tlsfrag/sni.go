@@ -16,7 +16,8 @@ package tlsfrag
 
 import (
 	"bytes"
-	"encoding/binary"
+
+	"golang.org/x/crypto/cryptobyte"
 )
 
 // Client Hello handshake message layout from [RFC 8446]:
@@ -127,142 +128,59 @@ var commonSecondLevelSuffixes = [][]byte{
 // extension. It returns the start (inclusive) and end (exclusive) offsets of the host name within msg. It returns
 // ok == false if msg is not a complete Client Hello message or it contains no non-empty host name.
 func findSNIHostName(msg []byte) (start, end int, ok bool) {
-	p := byteCursor{buf: msg}
+	s := cryptobyte.String(msg)
 
-	// Handshake header: msg_type (1) + length (3)
-	msgType, ok := p.readUint8()
-	if !ok || msgType != handshakeTypeClientHello {
-		return 0, 0, false
-	}
-	bodyLen, ok := p.readUint24()
-	if !ok {
-		return 0, 0, false
-	}
-	bodyEnd := p.pos + bodyLen
-	if bodyEnd > len(msg) {
-		// The Client Hello continues in a following record; the SNI may not be in this one.
+	// Handshake header: msg_type (1) + length (3). If the length runs past msg, the Client Hello continues in a
+	// following record and the SNI may not be in this one.
+	var msgType uint8
+	var body cryptobyte.String
+	if !s.ReadUint8(&msgType) || msgType != handshakeTypeClientHello || !s.ReadUint24LengthPrefixed(&body) {
 		return 0, 0, false
 	}
 
 	// legacy_version + random + legacy_session_id + cipher_suites + legacy_compression_methods
-	if !p.skip(clientHelloVersionLen+clientHelloRandomLen) ||
-		!p.skipUint8Vector() || !p.skipUint16Vector() || !p.skipUint8Vector() {
+	var sessionID, cipherSuites, compressionMethods, extensions cryptobyte.String
+	if !body.Skip(clientHelloVersionLen+clientHelloRandomLen) ||
+		!body.ReadUint8LengthPrefixed(&sessionID) ||
+		!body.ReadUint16LengthPrefixed(&cipherSuites) ||
+		!body.ReadUint8LengthPrefixed(&compressionMethods) ||
+		!body.ReadUint16LengthPrefixed(&extensions) {
 		return 0, 0, false
 	}
 
-	// extensions
-	extLen, ok := p.readUint16()
-	if !ok {
-		return 0, 0, false
-	}
-	extEnd := p.pos + extLen
-	if extEnd > bodyEnd {
-		return 0, 0, false
-	}
-	for p.pos < extEnd {
-		extType, ok := p.readUint16()
-		if !ok {
-			return 0, 0, false
-		}
-		dataLen, ok := p.readUint16()
-		if !ok {
-			return 0, 0, false
-		}
-		dataEnd := p.pos + dataLen
-		if dataEnd > extEnd {
+	for !extensions.Empty() {
+		var extType uint16
+		var extData cryptobyte.String
+		if !extensions.ReadUint16(&extType) || !extensions.ReadUint16LengthPrefixed(&extData) {
 			return 0, 0, false
 		}
 		if extType != extensionTypeServerName {
-			p.pos = dataEnd
 			continue
 		}
 
-		// server_name_list
-		listLen, ok := p.readUint16()
-		if !ok {
+		var serverNames cryptobyte.String
+		if !extData.ReadUint16LengthPrefixed(&serverNames) {
 			return 0, 0, false
 		}
-		listEnd := p.pos + listLen
-		if listEnd > dataEnd {
-			return 0, 0, false
-		}
-		for p.pos < listEnd {
-			nameType, ok := p.readUint8()
-			if !ok {
+		for !serverNames.Empty() {
+			var nameType uint8
+			var name cryptobyte.String
+			if !serverNames.ReadUint8(&nameType) || !serverNames.ReadUint16LengthPrefixed(&name) {
 				return 0, 0, false
 			}
-			nameLen, ok := p.readUint16()
-			if !ok {
+			if nameType != sniNameTypeHostName {
+				continue
+			}
+			if name.Empty() {
 				return 0, 0, false
 			}
-			nameEnd := p.pos + nameLen
-			if nameEnd > listEnd {
-				return 0, 0, false
-			}
-			if nameType == sniNameTypeHostName {
-				if nameLen == 0 {
-					return 0, 0, false
-				}
-				return p.pos, nameEnd, true
-			}
-			p.pos = nameEnd
+			// name is a sub-slice of msg, so both capacities extend to the same end of the underlying array and
+			// their difference is the offset of name within msg.
+			start = cap(msg) - cap(name)
+			return start, start + len(name), true
 		}
 		// RFC 6066 forbids more than one server_name extension, so stop at the first one.
 		return 0, 0, false
 	}
 	return 0, 0, false
-}
-
-// byteCursor is a bounds-checked reader over a byte slice. Every read method returns false (and leaves the cursor
-// unchanged) when fewer bytes than requested remain.
-type byteCursor struct {
-	buf []byte
-	pos int
-}
-
-func (c *byteCursor) skip(n int) bool {
-	if n < 0 || c.pos+n > len(c.buf) {
-		return false
-	}
-	c.pos += n
-	return true
-}
-
-func (c *byteCursor) readUint8() (uint8, bool) {
-	if c.pos+1 > len(c.buf) {
-		return 0, false
-	}
-	v := c.buf[c.pos]
-	c.pos++
-	return v, true
-}
-
-func (c *byteCursor) readUint16() (int, bool) {
-	if c.pos+2 > len(c.buf) {
-		return 0, false
-	}
-	v := binary.BigEndian.Uint16(c.buf[c.pos:])
-	c.pos += 2
-	return int(v), true
-}
-
-func (c *byteCursor) readUint24() (int, bool) {
-	if c.pos+3 > len(c.buf) {
-		return 0, false
-	}
-	b := c.buf[c.pos:]
-	c.pos += 3
-	return int(b[0])<<16 | int(b[1])<<8 | int(b[2]), true
-}
-
-// skipUint8Vector skips a vector with a 1-byte length prefix.
-func (c *byteCursor) skipUint8Vector() bool {
-	n, ok := c.readUint8()
-	return ok && c.skip(int(n))
-}
-
-// skipUint16Vector skips a vector with a 2-byte length prefix.
-func (c *byteCursor) skipUint16Vector() bool {
-	n, ok := c.readUint16()
-	return ok && c.skip(n)
 }
