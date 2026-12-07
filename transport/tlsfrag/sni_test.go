@@ -165,6 +165,8 @@ func TestHostNameSplitPoint(t *testing.T) {
 		{"xn--80ak6aa92e.com", "xn--80a", "k6aa92e.com"},
 		{"xn--mnchen-3ya.de", "xn--mnc", "hen-3ya.de"},
 		{"EXAMPLE.COM", "EXA", "MPLE.COM"},
+		{"WWW.BBC.CO.UK", "WWW.B", "BC.CO.UK"}, // the suffix list is matched case-insensitively
+		{"www.bbc.Co.uk", "www.b", "bc.Co.uk"},
 
 		// Trailing dot is ignored.
 		{"example.com.", "exa", "mple.com."},
@@ -187,7 +189,7 @@ func TestHostNameSplitPoint(t *testing.T) {
 
 // TestHostNameSplitPointUnideal pins the behavior for host names where the split does not land inside the label a
 // censor is most likely to match on. The rule is deliberately simple (a fixed list of second-level suffix labels
-// instead of the public suffix list, exact-case matching, no validation), so these inputs are handled consistently
+// instead of the public suffix list, no validation), so these inputs are handled consistently
 // and without panicking, but not ideally. They document the trade-off, not a requirement: if the rule changes, update
 // the expectations here.
 func TestHostNameSplitPointUnideal(t *testing.T) {
@@ -210,9 +212,6 @@ func TestHostNameSplitPointUnideal(t *testing.T) {
 		{"example.ltd.uk", "example.l", "td.uk"},
 		{"example.in.ua", "example.i", "n.ua"},
 		{"www.example.pvt.k12.ma.us", "www.example.pvt.k12.m", "a.us"},
-
-		// The suffix list is matched case-sensitively.
-		{"WWW.BBC.CO.UK", "WWW.BBC.C", "O.UK"},
 
 		// Nothing but a suffix: there is no better label to pick, so an arbitrary one is split.
 		{"www.co.uk", "w", "ww.co.uk"},

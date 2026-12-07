@@ -107,13 +107,20 @@ func hostNameSplitPoint(host []byte) int {
 
 // isCommonSecondLevelSuffix reports whether label is one of the generic second-level labels that country-code TLDs
 // commonly use for registrations (e.g. "co" in "co.uk", "com" in "com.au", "ne" in "ne.jp"). This is a deliberately
-// small list rather than the full public suffix list, which would add megabytes to a binary.
+// small list rather than the full public suffix list, which would add megabytes to a binary. Host names are
+// case-insensitive, so the comparison is too.
 func isCommonSecondLevelSuffix(label []byte) bool {
-	switch string(label) {
-	case "co", "com", "net", "org", "edu", "gov", "ac", "or", "ne", "go":
-		return true
+	for _, suffix := range commonSecondLevelSuffixes {
+		if bytes.EqualFold(label, suffix) {
+			return true
+		}
 	}
 	return false
+}
+
+var commonSecondLevelSuffixes = [][]byte{
+	[]byte("co"), []byte("com"), []byte("net"), []byte("org"), []byte("edu"),
+	[]byte("gov"), []byte("ac"), []byte("or"), []byte("ne"), []byte("go"),
 }
 
 // findSNIHostName parses the Client Hello handshake message msg and locates the first host_name entry of the SNI
