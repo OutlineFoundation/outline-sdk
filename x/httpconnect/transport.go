@@ -12,10 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// TODO: migrate from the deprecated golang.org/x/net/http2 to net/http
-// (http.Transport.Protocols, http.Server.Protocols) and remove this lint suppression.
-//lint:file-ignore SA1019 golang.org/x/net/http2 is deprecated in favor of net/http; see TODO above.
-
 package httpconnect
 
 import (
@@ -30,7 +26,6 @@ import (
 	"golang.getoutline.org/sdk/transport/tls"
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
-	"golang.org/x/net/http2"
 )
 
 type TransportOption func(c *transportConfig)
@@ -73,18 +68,19 @@ func NewHTTPProxyTransport(dialer transport.StreamDialer, proxyAddr string, opts
 		opt(host, &tlsCfg)
 	}
 
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetHTTP2(true)
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return dialer.DialStream(ctx, proxyAddr)
 		},
+		// The TLS handshake happens in DialTLSContext so that the ALPN list is exactly
+		// the one from the TLS options: http.Transport would otherwise add "h2" and
+		// "http/1.1" to TLSClientConfig.NextProtos. HTTP/2 is used when "h2" is negotiated.
+		DialTLSContext: newTLSDialFunc(dialer, proxyAddr, toStdConfig(tlsCfg)),
+		Protocols:      protocols,
 	}
-	err = http2.ConfigureTransport(tr)
-	if err != nil {
-		return nil, fmt.Errorf("failed to configure http2 transport: %w", err)
-	}
-
-	// TLS config must be applied AFTER http2.ConfigureTransport, as it appends h2 to the list of supported protocols.
-	tr.TLSClientConfig = toStdConfig(tlsCfg)
 
 	sch := schemeHTTPS
 	if cfg.plainHTTP {
@@ -101,7 +97,7 @@ func NewHTTPProxyTransport(dialer transport.StreamDialer, proxyAddr string, opts
 // using the given [transport.StreamDialer].
 // The proxy address must be in the form "host:port".
 //
-// Unlike [NewHTTPProxyTransport], this uses [golang.org/x/net/http2.Transport] directly, enabling:
+// Unlike [NewHTTPProxyTransport], this only speaks HTTP/2, enabling:
 //   - h2c (cleartext HTTP/2 via prior knowledge) with [WithPlainHTTP] — no TLS required
 //   - Pure H2 from byte 1: multiple concurrent CONNECT tunnels share one TCP connection
 func NewH2ProxyTransport(dialer transport.StreamDialer, proxyAddr string, opts ...TransportOption) (ProxyRoundTripper, error) {
@@ -116,16 +112,21 @@ func NewH2ProxyTransport(dialer transport.StreamDialer, proxyAddr string, opts .
 	cfg := &transportConfig{}
 	cfg.applyOptions(opts...)
 
-	var tr *http2.Transport
+	protocols := new(http.Protocols)
+	tr := &http.Transport{
+		// For HTTP/2, MaxConnsPerHost limits the connections being dialed at a time, not the total.
+		// A limit of 1 makes concurrent requests wait for the first connection and share it,
+		// instead of each dialing its own.
+		MaxConnsPerHost: 1,
+	}
 	if cfg.plainHTTP {
-		tr = &http2.Transport{
-			AllowHTTP: true,
-			// DialTLSContext is used even for plaintext when AllowHTTP is true.
-			DialTLSContext: func(ctx context.Context, _, _ string, _ *stdTLS.Config) (net.Conn, error) {
-				return dialer.DialStream(ctx, proxyAddr)
-			},
+		// HTTP/2 with prior knowledge over the plain stream connection.
+		protocols.SetUnencryptedHTTP2(true)
+		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialStream(ctx, proxyAddr)
 		}
 	} else {
+		protocols.SetHTTP2(true)
 		tlsCfg := tls.ClientConfig{ServerName: host}
 		for _, opt := range cfg.tlsOptions {
 			opt(host, &tlsCfg)
@@ -133,23 +134,9 @@ func NewH2ProxyTransport(dialer transport.StreamDialer, proxyAddr string, opts .
 		stdCfg := toStdConfig(tlsCfg)
 		// Ensure "h2" is in ALPN NextProtos so the server negotiates HTTP/2.
 		stdCfg.NextProtos = append([]string{"h2"}, stdCfg.NextProtos...)
-		tr = &http2.Transport{
-			// http2.Transport type-asserts to *tls.Conn to read NegotiatedProtocol,
-			// so we must return *stdTLS.Conn directly — not an sdk tls.WrapConn wrapper.
-			DialTLSContext: func(ctx context.Context, _, _ string, _ *stdTLS.Config) (net.Conn, error) {
-				conn, err := dialer.DialStream(ctx, proxyAddr)
-				if err != nil {
-					return nil, err
-				}
-				tlsConn := stdTLS.Client(conn, stdCfg)
-				if err := tlsConn.HandshakeContext(ctx); err != nil {
-					conn.Close()
-					return nil, err
-				}
-				return tlsConn, nil
-			},
-		}
+		tr.DialTLSContext = newTLSDialFunc(dialer, proxyAddr, stdCfg)
 	}
+	tr.Protocols = protocols
 
 	sch := schemeHTTPS
 	if cfg.plainHTTP {
@@ -200,6 +187,24 @@ func NewH3ProxyTransport(conn net.PacketConn, proxyAddr string, opts ...Transpor
 		RoundTripper: tr,
 		scheme:       schemeHTTPS, // HTTP/3 is always over TLS
 	}, nil
+}
+
+// newTLSDialFunc returns a function for [http.Transport.DialTLSContext] that dials the proxy and
+// performs the TLS handshake with tlsCfg. It returns a *[stdTLS.Conn], which http.Transport
+// inspects to find the negotiated application protocol.
+func newTLSDialFunc(dialer transport.StreamDialer, proxyAddr string, tlsCfg *stdTLS.Config) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, _, _ string) (net.Conn, error) {
+		conn, err := dialer.DialStream(ctx, proxyAddr)
+		if err != nil {
+			return nil, err
+		}
+		tlsConn := stdTLS.Client(conn, tlsCfg)
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			conn.Close()
+			return nil, err
+		}
+		return tlsConn, nil
+	}
 }
 
 type transportConfig struct {
