@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.getoutline.org/sdk/transport"
 	"golang.getoutline.org/sdk/x/quicprelude"
 )
 
@@ -105,22 +106,22 @@ func errorFor(t *testing.T, options string) error {
 func versionOf(p []byte) uint32 { return binary.BigEndian.Uint32(p[1:5]) }
 
 func TestRegisterQUICPreludePacketListener(t *testing.T) {
-	providers := NewDefaultProviders()
+	registry := NewDefaultRegistry()
 
-	_, err := providers.NewPacketListener(context.Background(), "quicprelude:count=2&version=0x1a2a3a4a")
+	_, err := New[transport.PacketListener](context.Background(), registry, "quicprelude:count=2&version=0x1a2a3a4a")
 	require.NoError(t, err)
 
 	// The prelude must sit above another packet listener, which is how it shares
 	// a four-tuple with proxied traffic.
-	_, err = providers.NewPacketListener(context.Background(),
+	_, err = New[transport.PacketListener](context.Background(), registry,
 		"ss://ChaCha20-IETF-Poly1305:password@example.com:1234|quicprelude:count=1")
 	require.NoError(t, err)
 
 	// With no options the colon may be dropped, which is the documented form.
-	_, err = providers.NewPacketListener(context.Background(), "quicprelude")
+	_, err = New[transport.PacketListener](context.Background(), registry, "quicprelude")
 	require.NoError(t, err)
 
-	_, err = providers.NewPacketListener(context.Background(),
+	_, err = New[transport.PacketListener](context.Background(), registry,
 		"ss://ChaCha20-IETF-Poly1305:password@example.com:1234|quicprelude")
 	require.NoError(t, err)
 }
