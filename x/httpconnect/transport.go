@@ -22,10 +22,10 @@ import (
 	"net"
 	"net/http"
 
-	"golang.getoutline.org/sdk/transport"
-	"golang.getoutline.org/sdk/transport/tls"
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+	"golang.getoutline.org/sdk/transport"
+	"golang.getoutline.org/sdk/transport/tls"
 )
 
 type TransportOption func(c *transportConfig)
@@ -114,9 +114,10 @@ func NewH2ProxyTransport(dialer transport.StreamDialer, proxyAddr string, opts .
 
 	protocols := new(http.Protocols)
 	tr := &http.Transport{
-		// For HTTP/2, MaxConnsPerHost limits the connections being dialed at a time, not the total.
 		// A limit of 1 makes concurrent requests wait for the first connection and share it,
-		// instead of each dialing its own.
+		// instead of each dialing its own. Open HTTP/2 connections count toward the limit, but
+		// net/http releases a connection's slot when it closes or cannot take another stream,
+		// so a new connection is still opened when needed.
 		MaxConnsPerHost: 1,
 	}
 	if cfg.plainHTTP {

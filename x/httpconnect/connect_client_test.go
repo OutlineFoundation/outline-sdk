@@ -95,7 +95,6 @@ func verifyTunnel(t *testing.T, dialer transport.StreamDialer) {
 	require.Equal(t, want, got)
 }
 
-
 // Test_ConnectClient_H1_Plain verifies that custom headers (e.g. Proxy-Authorization)
 // are forwarded on every CONNECT request when using a plain HTTP/1.1 proxy.
 func Test_ConnectClient_H1_Plain(t *testing.T) {
