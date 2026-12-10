@@ -96,12 +96,13 @@ func parseShadowsocksURL(url url.URL) (*shadowsocksConfig, error) {
 
 // splitLegacyUserInfo splits the decoded text of a legacy Shadowsocks URL,
 // "method:password@host:port[?query][#fragment]", into the user info and the
-// rest. The password is plain text and may contain '@', and so may the query,
-// so neither the first nor the last '@' reliably marks the host. Instead, the
-// separator is the first '@' followed by a host:port, which ends at the first
-// '/', '?' or '#' or at the end of the text.
+// rest. The password is plain text and may contain '@', so the separator is
+// normally the last '@'. The query may also contain a literal '@', though, so
+// the separator is the last '@' that is followed by a host:port, which ends at
+// the first '/', '?' or '#' or at the end of the text. Scanning from the end
+// keeps a host-shaped password intact, since the real host always comes last.
 func splitLegacyUserInfo(s string) (userInfo, hostAndQuery string, found bool) {
-	for i := 0; i < len(s); i++ {
+	for i := len(s) - 1; i >= 0; i-- {
 		if s[i] != '@' {
 			continue
 		}

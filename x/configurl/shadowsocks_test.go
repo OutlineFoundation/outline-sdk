@@ -217,6 +217,23 @@ func TestParseShadowsocksLegacyBase64URLAtInPasswordAndQuery(t *testing.T) {
 	require.Equal(t, expectedKey, ssConfig.cryptoKey)
 }
 
+func TestParseShadowsocksLegacyBase64URLPasswordLooksLikeHost(t *testing.T) {
+	// A plain-text password may itself contain text shaped like "@host:port/".
+	// The real host is the last one, as the shared legacy formatter writes
+	// "method:password@host:port" with no query.
+	encoded := base64.URLEncoding.WithPadding(base64.NoPadding).EncodeToString([]byte("aes-256-gcm:p@fake.example:1234/suffix@real.example:5678"))
+	config, err := ParseConfig("ss://" + string(encoded))
+	require.NoError(t, err)
+
+	ssConfig, err := parseShadowsocksURL(config.URL)
+
+	require.NoError(t, err)
+	require.Equal(t, "real.example:5678", ssConfig.serverAddress)
+	expectedKey, err := shadowsocks.NewEncryptionKey("aes-256-gcm", "p@fake.example:1234/suffix")
+	require.NoError(t, err)
+	require.Equal(t, expectedKey, ssConfig.cryptoKey)
+}
+
 func TestParseShadowsocksSIP002URLUnsuccessful(t *testing.T) {
 	encoded := base64.URLEncoding.WithPadding(base64.NoPadding).EncodeToString([]byte("aes-256-gcm:1234567@example.com:1234?prefix=HTTP%2F1.1%20"))
 	config, err := ParseConfig("ss://" + string(encoded) + "#outline-123")
