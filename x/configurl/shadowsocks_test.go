@@ -167,6 +167,39 @@ func TestParseShadowsocksLegacyBase64URLPasswordWithAt(t *testing.T) {
 	require.Equal(t, expectedKey, ssConfig.cryptoKey)
 }
 
+func TestParseShadowsocksLegacyBase64URLPasswordWithPercent(t *testing.T) {
+	// The legacy format is not percent-encoded: a literal "%40" in the
+	// password must be preserved, not decoded to "@".
+	encoded := base64.URLEncoding.WithPadding(base64.NoPadding).EncodeToString([]byte("aes-256-gcm:p%40ss@example.com:1234"))
+	config, err := ParseConfig("ss://" + string(encoded))
+	require.NoError(t, err)
+
+	ssConfig, err := parseShadowsocksURL(config.URL)
+
+	require.NoError(t, err)
+	require.Equal(t, "example.com:1234", ssConfig.serverAddress)
+	expectedKey, err := shadowsocks.NewEncryptionKey("aes-256-gcm", "p%40ss")
+	require.NoError(t, err)
+	require.Equal(t, expectedKey, ssConfig.cryptoKey)
+}
+
+func TestParseShadowsocksLegacyBase64URLPasswordWithReservedChars(t *testing.T) {
+	// The legacy format is plain text, so URL-reserved characters in the
+	// password must not be treated as delimiters.
+	encoded := base64.URLEncoding.WithPadding(base64.NoPadding).EncodeToString([]byte("aes-256-gcm:pa/ss?w#o:rd@example.com:1234?prefix=HTTP%2F1.1%20"))
+	config, err := ParseConfig("ss://" + string(encoded) + "#outline-123")
+	require.NoError(t, err)
+
+	ssConfig, err := parseShadowsocksURL(config.URL)
+
+	require.NoError(t, err)
+	require.Equal(t, "example.com:1234", ssConfig.serverAddress)
+	require.Equal(t, "HTTP/1.1 ", string(ssConfig.prefix))
+	expectedKey, err := shadowsocks.NewEncryptionKey("aes-256-gcm", "pa/ss?w#o:rd")
+	require.NoError(t, err)
+	require.Equal(t, expectedKey, ssConfig.cryptoKey)
+}
+
 func TestParseShadowsocksSIP002URLUnsuccessful(t *testing.T) {
 	encoded := base64.URLEncoding.WithPadding(base64.NoPadding).EncodeToString([]byte("aes-256-gcm:1234567@example.com:1234?prefix=HTTP%2F1.1%20"))
 	config, err := ParseConfig("ss://" + string(encoded) + "#outline-123")

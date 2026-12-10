@@ -93,6 +93,17 @@ func parseShadowsocksURL(url url.URL) (*shadowsocksConfig, error) {
 	return parseShadowsocksLegacyBase64URL(url)
 }
 
+// cutLast slices s around the last instance of sep, returning the text before
+// and after sep. The found result reports whether sep appears in s. If sep does
+// not appear in s, cutLast returns s, "", false.
+func cutLast(s, sep string) (before, after string, found bool) {
+	last := strings.LastIndex(s, sep)
+	if last == -1 {
+		return s, "", false
+	}
+	return s[:last], s[last+len(sep):], true
+}
+
 // parseShadowsocksLegacyBase64URL parses URL based on legacy base64 format:
 // https://shadowsocks.org/doc/configs.html#uri-and-qr-code
 func parseShadowsocksLegacyBase64URL(url url.URL) (*shadowsocksConfig, error) {
@@ -105,26 +116,27 @@ func parseShadowsocksLegacyBase64URL(url url.URL) (*shadowsocksConfig, error) {
 		// If decoding fails, return the original url with error
 		return nil, fmt.Errorf("failed to decode host string [%v]: %w", url.String(), err)
 	}
+	// The decoded text does not follow RFC 3986: the user info is plain text,
+	// not percent-encoded, so extract it before parsing the rest as a URL.
+	// The password may itself contain '@', so split on the last one.
+	userInfo, hostAndQuery, found := cutLast(string(decoded), "@")
+	if !found {
+		return nil, errors.New("invalid user info: no '@' separator")
+	}
+	cipherName, secret, found := strings.Cut(userInfo, ":")
+	if !found {
+		return nil, errors.New("invalid cipher info: no ':' separator")
+	}
 	var fragment string
 	if url.Fragment != "" {
 		fragment = "#" + url.Fragment
 	} else {
 		fragment = ""
 	}
-	newURL, err := url.Parse(strings.ToLower(url.Scheme) + "://" + string(decoded) + fragment)
+	newURL, err := url.Parse(strings.ToLower(url.Scheme) + "://" + hostAndQuery + fragment)
 	if err != nil {
 		// if parsing fails, return the original url with error
 		return nil, fmt.Errorf("failed to parse config part: %w", err)
-	}
-	// extend this check to see if decoded string contains contains other valid fields
-	if newURL.User == nil {
-		return nil, fmt.Errorf("invalid user info: %w", err)
-	}
-	// Use the decoded user info. newURL.User.String() would return it percent-encoded again.
-	cipherName := newURL.User.Username()
-	secret, found := newURL.User.Password()
-	if !found {
-		return nil, errors.New("invalid cipher info: no ':' separator")
 	}
 	config.serverAddress = newURL.Host
 	config.cryptoKey, err = shadowsocks.NewEncryptionKey(cipherName, secret)
