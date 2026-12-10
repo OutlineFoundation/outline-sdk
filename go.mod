@@ -2,6 +2,8 @@ module golang.getoutline.org/sdk
 
 go 1.26.0
 
+toolchain go1.26.10
+
 require (
 	github.com/OutlineFoundation/go-tun2socks v1.17.0
 	github.com/google/gopacket v1.1.19
