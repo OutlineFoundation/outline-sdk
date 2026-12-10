@@ -200,6 +200,23 @@ func TestParseShadowsocksLegacyBase64URLPasswordWithReservedChars(t *testing.T) 
 	require.Equal(t, expectedKey, ssConfig.cryptoKey)
 }
 
+func TestParseShadowsocksLegacyBase64URLAtInPasswordAndQuery(t *testing.T) {
+	// A literal '@' may appear both in the plain-text password and in the
+	// query, so neither the first nor the last '@' marks the host.
+	encoded := base64.URLEncoding.WithPadding(base64.NoPadding).EncodeToString([]byte("aes-256-gcm:p@ss@example.com:1234?prefix=@"))
+	config, err := ParseConfig("ss://" + string(encoded))
+	require.NoError(t, err)
+
+	ssConfig, err := parseShadowsocksURL(config.URL)
+
+	require.NoError(t, err)
+	require.Equal(t, "example.com:1234", ssConfig.serverAddress)
+	require.Equal(t, "@", string(ssConfig.prefix))
+	expectedKey, err := shadowsocks.NewEncryptionKey("aes-256-gcm", "p@ss")
+	require.NoError(t, err)
+	require.Equal(t, expectedKey, ssConfig.cryptoKey)
+}
+
 func TestParseShadowsocksSIP002URLUnsuccessful(t *testing.T) {
 	encoded := base64.URLEncoding.WithPadding(base64.NoPadding).EncodeToString([]byte("aes-256-gcm:1234567@example.com:1234?prefix=HTTP%2F1.1%20"))
 	config, err := ParseConfig("ss://" + string(encoded) + "#outline-123")

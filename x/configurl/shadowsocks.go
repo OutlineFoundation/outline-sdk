@@ -19,6 +19,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 
@@ -93,15 +94,31 @@ func parseShadowsocksURL(url url.URL) (*shadowsocksConfig, error) {
 	return parseShadowsocksLegacyBase64URL(url)
 }
 
-// cutLast slices s around the last instance of sep, returning the text before
-// and after sep. The found result reports whether sep appears in s. If sep does
-// not appear in s, cutLast returns s, "", false.
-func cutLast(s, sep string) (before, after string, found bool) {
-	last := strings.LastIndex(s, sep)
-	if last == -1 {
-		return s, "", false
+// splitLegacyUserInfo splits the decoded text of a legacy Shadowsocks URL,
+// "method:password@host:port[?query][#fragment]", into the user info and the
+// rest. The password is plain text and may contain '@', and so may the query,
+// so neither the first nor the last '@' reliably marks the host. Instead, the
+// separator is the first '@' followed by a host:port, which ends at the first
+// '/', '?' or '#' or at the end of the text.
+func splitLegacyUserInfo(s string) (userInfo, hostAndQuery string, found bool) {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '@' {
+			continue
+		}
+		rest := s[i+1:]
+		hostPort := rest
+		if end := strings.IndexAny(rest, "/?#"); end != -1 {
+			hostPort = rest[:end]
+		}
+		if strings.Contains(hostPort, "@") {
+			continue
+		}
+		if host, _, err := net.SplitHostPort(hostPort); err != nil || host == "" {
+			continue
+		}
+		return s[:i], rest, true
 	}
-	return s[:last], s[last+len(sep):], true
+	return s, "", false
 }
 
 // parseShadowsocksLegacyBase64URL parses URL based on legacy base64 format:
@@ -118,10 +135,9 @@ func parseShadowsocksLegacyBase64URL(url url.URL) (*shadowsocksConfig, error) {
 	}
 	// The decoded text does not follow RFC 3986: the user info is plain text,
 	// not percent-encoded, so extract it before parsing the rest as a URL.
-	// The password may itself contain '@', so split on the last one.
-	userInfo, hostAndQuery, found := cutLast(string(decoded), "@")
+	userInfo, hostAndQuery, found := splitLegacyUserInfo(string(decoded))
 	if !found {
-		return nil, errors.New("invalid user info: no '@' separator")
+		return nil, errors.New("invalid user info: no '@' followed by host:port")
 	}
 	cipherName, secret, found := strings.Cut(userInfo, ":")
 	if !found {
