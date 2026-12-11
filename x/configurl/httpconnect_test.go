@@ -12,10 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// TODO: migrate from the deprecated golang.org/x/net/http2 to net/http
-// (http.Transport.Protocols, http.Server.Protocols) and remove this lint suppression.
-//lint:file-ignore SA1019 golang.org/x/net/http2 is deprecated in favor of net/http; see TODO above.
-
 package configurl_test
 
 import (
@@ -34,7 +30,6 @@ import (
 	"golang.getoutline.org/sdk/transport"
 	"golang.getoutline.org/sdk/x/configurl"
 	"golang.getoutline.org/sdk/x/httpproxy"
-	"golang.org/x/net/http2"
 )
 
 // Test_H2Connect_H2C tests the h2connect configurl type using h2c (cleartext HTTP/2).
@@ -50,21 +45,17 @@ func Test_H2Connect_H2C(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { ln.Close() })
 
-	h2srv := &http2.Server{}
-	handler := httpproxy.NewConnectHandler(tcpDialer)
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go h2srv.ServeConn(conn, &http2.ServeConnOpts{Handler: handler})
-		}
-	}()
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	h2srv := &http.Server{
+		Handler:   httpproxy.NewConnectHandler(tcpDialer),
+		Protocols: protocols,
+	}
+	go func() { _ = h2srv.Serve(ln) }()
+	t.Cleanup(func() { h2srv.Close() })
 
 	// Build a dialer using the configurl h2connect type.
-	providers := configurl.NewDefaultProviders()
-	dialer, err := providers.NewStreamDialer(context.Background(),
+	dialer, err := configurl.New[transport.StreamDialer](context.Background(), configurl.NewDefaultRegistry(),
 		fmt.Sprintf("h2connect://%s?plain=true", ln.Addr().String()),
 	)
 	require.NoError(t, err)
@@ -142,14 +133,14 @@ func newTestPacketConn(t *testing.T) *testPacketConn {
 	return &testPacketConn{PacketConn: conn}
 }
 
-// newProvidersWithPacketListener returns the default providers with pl registered as the "fake"
+// newRegistryWithPacketListener returns the default registry with pl registered as the "fake"
 // packet listener type.
-func newProvidersWithPacketListener(pl transport.PacketListener) *configurl.ProviderContainer {
-	providers := configurl.NewDefaultProviders()
-	providers.PacketListeners.RegisterType("fake", func(ctx context.Context, config *configurl.Config) (transport.PacketListener, error) {
+func newRegistryWithPacketListener(pl transport.PacketListener) configurl.MutableRegistry {
+	registry := configurl.NewDefaultRegistry()
+	configurl.Register(registry, "fake", func(ctx context.Context, _ configurl.Registry, config *configurl.Config) (transport.PacketListener, error) {
 		return pl, nil
 	})
-	return providers
+	return registry
 }
 
 // Test_H3Connect_UsesBasePacketListener verifies that h3connect runs QUIC over the
@@ -164,13 +155,13 @@ func Test_H3Connect_UsesBasePacketListener(t *testing.T) {
 
 	pl := &recordingPacketListener{conn: conn}
 	var gotConfig *configurl.Config
-	providers := configurl.NewDefaultProviders()
-	providers.PacketListeners.RegisterType("fake", func(ctx context.Context, config *configurl.Config) (transport.PacketListener, error) {
+	registry := configurl.NewDefaultRegistry()
+	configurl.Register(registry, "fake", func(ctx context.Context, _ configurl.Registry, config *configurl.Config) (transport.PacketListener, error) {
 		gotConfig = config
 		return pl, nil
 	})
 
-	dialer, err := providers.NewStreamDialer(context.Background(), "fake://base|h3connect://proxy.example:443")
+	dialer, err := configurl.New[transport.StreamDialer](context.Background(), registry, "fake://base|h3connect://proxy.example:443")
 	require.NoError(t, err)
 	require.NotNil(t, dialer)
 	require.NotNil(t, gotConfig, "base packet listener was not built")
@@ -182,12 +173,12 @@ func Test_H3Connect_UsesBasePacketListener(t *testing.T) {
 func Test_H3Connect_BasePacketListenerError(t *testing.T) {
 	t.Parallel()
 
-	providers := configurl.NewDefaultProviders()
-	providers.PacketListeners.RegisterType("fail", func(ctx context.Context, config *configurl.Config) (transport.PacketListener, error) {
+	registry := configurl.NewDefaultRegistry()
+	configurl.Register(registry, "fail", func(ctx context.Context, _ configurl.Registry, config *configurl.Config) (transport.PacketListener, error) {
 		return nil, errors.New("fail listener")
 	})
 
-	_, err := providers.NewStreamDialer(context.Background(), "fail:|h3connect://proxy.example:443")
+	_, err := configurl.New[transport.StreamDialer](context.Background(), registry, "fail:|h3connect://proxy.example:443")
 	require.ErrorContains(t, err, "fail listener")
 }
 
@@ -196,9 +187,9 @@ func Test_H3Connect_ListenPacketError(t *testing.T) {
 	t.Parallel()
 
 	pl := &recordingPacketListener{err: errors.New("listen packet failed")}
-	providers := newProvidersWithPacketListener(pl)
+	registry := newRegistryWithPacketListener(pl)
 
-	_, err := providers.NewStreamDialer(context.Background(), "fake:|h3connect://proxy.example:443")
+	_, err := configurl.New[transport.StreamDialer](context.Background(), registry, "fake:|h3connect://proxy.example:443")
 	require.ErrorContains(t, err, "failed to create packet connection")
 	require.ErrorIs(t, err, pl.err)
 }
@@ -209,10 +200,10 @@ func Test_H3Connect_ClosesConnOnTransportError(t *testing.T) {
 	t.Parallel()
 
 	conn := newTestPacketConn(t)
-	providers := newProvidersWithPacketListener(&recordingPacketListener{conn: conn})
+	registry := newRegistryWithPacketListener(&recordingPacketListener{conn: conn})
 
 	// A proxy address without a port makes the transport creation fail.
-	_, err := providers.NewStreamDialer(context.Background(), "fake:|h3connect://proxy.example")
+	_, err := configurl.New[transport.StreamDialer](context.Background(), registry, "fake:|h3connect://proxy.example")
 	require.ErrorContains(t, err, "failed to parse proxy address")
 	require.True(t, conn.closeCalled.Load(), "packet connection was not closed")
 }
@@ -224,9 +215,9 @@ func Test_H3Connect_WriteError(t *testing.T) {
 
 	conn := newTestPacketConn(t)
 	conn.writeErr = errors.New("write failed")
-	providers := newProvidersWithPacketListener(&recordingPacketListener{conn: conn})
+	registry := newRegistryWithPacketListener(&recordingPacketListener{conn: conn})
 
-	dialer, err := providers.NewStreamDialer(context.Background(), "fake:|h3connect://127.0.0.1:443")
+	dialer, err := configurl.New[transport.StreamDialer](context.Background(), registry, "fake:|h3connect://127.0.0.1:443")
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
