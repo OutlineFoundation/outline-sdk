@@ -105,6 +105,21 @@ type ClientConfig struct {
 	CertVerifier CertVerifier
 }
 
+// curvePreferences restricts the key exchange groups (called "curves" for historical reasons,
+// see [tls.CurveID]) the client offers. It is the Go 1.25 default list minus X25519 and P-256,
+// which browser vendors are moving away from as part of the post-quantum transition. See
+// https://blog.mozilla.org/en/mozilla/post-quantum-transition/ and
+// https://blog.google/security/keeping-https-connections-safe-in-chrome/.
+//
+// Because X25519 is excluded, the client sends a single key share, for X25519MLKEM768. A server
+// without hybrid post-quantum support falls back to P-384 or P-521 through a HelloRetryRequest
+// if it supports them, and fails the handshake otherwise.
+//
+// TODO: Remove this by 2027-06-07. A pinned list goes stale: it silently drops any group that a
+// newer Go release adds to its defaults. Once Go and the wider ecosystem stop offering X25519
+// and P-256 by default, delete this and return to the [tls.Config] defaults.
+var curvePreferences = []tls.CurveID{tls.X25519MLKEM768, tls.CurveP384, tls.CurveP521}
+
 // ToGoTLSConfig converts the ClientConfig to a [tls.Config].
 func ToGoTLSConfig(cfg *ClientConfig) *tls.Config {
 	return cfg.toStdConfig()
@@ -120,6 +135,7 @@ func (cfg *ClientConfig) toStdConfig() *tls.Config {
 		ServerName:         cfg.ServerName,
 		NextProtos:         cfg.NextProtos,
 		ClientSessionCache: cfg.SessionCache,
+		CurvePreferences:   curvePreferences,
 		// Set InsecureSkipVerify to skip the default validation we are
 		// replacing. This will not disable VerifyConnection.
 		InsecureSkipVerify: true,
