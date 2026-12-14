@@ -27,8 +27,9 @@ This package offers convenient helper functions to create a TLS
     the specified length of splitLen bytes.
   - [NewStreamDialerFunc] offers a more flexible way to fragment [Client Hello
     message]. It accepts a callback function that determines the split point,
-    enabling advanced splitting logic such as splitting based on the SNI
-    extension.
+    enabling advanced splitting logic. Pass [SNIFragFunc] to split the
+    record inside the domain name carried by the SNI extension without
+    computing the split point by hand.
 
 [Circumventing the GFW with TLS Record Fragmentation]: https://upb-syssec.github.io/blog/2023/record-fragmentation/#tls-record-fragmentation
 [TLS records]: https://datatracker.ietf.org/doc/html/rfc8446#section-5.1
