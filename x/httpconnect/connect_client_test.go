@@ -12,10 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// TODO: migrate from the deprecated golang.org/x/net/http2 to net/http
-// (http.Transport.Protocols, http.Server.Protocols) and remove this lint suppression.
-//lint:file-ignore SA1019 golang.org/x/net/http2 is deprecated in favor of net/http; see TODO above.
-
 package httpconnect
 
 import (
@@ -36,7 +32,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.getoutline.org/sdk/transport"
 	"golang.getoutline.org/sdk/transport/tls"
-	"golang.org/x/net/http2"
 
 	"golang.getoutline.org/sdk/x/httpproxy"
 )
@@ -99,7 +94,6 @@ func verifyTunnel(t *testing.T, dialer transport.StreamDialer) {
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&got))
 	require.Equal(t, want, got)
 }
-
 
 // Test_ConnectClient_H1_Plain verifies that custom headers (e.g. Proxy-Authorization)
 // are forwarded on every CONNECT request when using a plain HTTP/1.1 proxy.
@@ -263,17 +257,14 @@ func Test_ConnectClient_H2C(t *testing.T) {
 	require.NoError(t, err, "Listen")
 	t.Cleanup(func() { ln.Close() })
 
-	h2srv := &http2.Server{}
-	handler := httpproxy.NewConnectHandler(tcpDialer)
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go h2srv.ServeConn(conn, &http2.ServeConnOpts{Handler: handler})
-		}
-	}()
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	h2srv := &http.Server{
+		Handler:   httpproxy.NewConnectHandler(tcpDialer),
+		Protocols: protocols,
+	}
+	go func() { _ = h2srv.Serve(ln) }()
+	t.Cleanup(func() { h2srv.Close() })
 
 	tr, err := NewH2ProxyTransport(tcpDialer, ln.Addr().String(), WithPlainHTTP())
 	require.NoError(t, err, "NewH2ProxyTransport")
@@ -302,6 +293,42 @@ func Test_ConnectClient_H2_TLS_Multiplexed(t *testing.T) {
 	proxyURL, err := url.Parse(proxySrv.URL)
 	require.NoError(t, err, "Parse")
 
+	verifySharedConn(t, func(dialer transport.StreamDialer) (ProxyRoundTripper, error) {
+		return NewH2ProxyTransport(dialer, proxyURL.Host,
+			WithTLSOptions(tls.WithCertVerifier(&tls.StandardCertVerifier{Roots: certPool})),
+		)
+	})
+}
+
+// Test_ConnectClient_H2C_Multiplexed verifies that NewH2ProxyTransport with WithPlainHTTP uses a
+// single underlying TCP connection to the proxy for multiple concurrent CONNECT streams.
+func Test_ConnectClient_H2C_Multiplexed(t *testing.T) {
+	t.Parallel()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err, "Listen")
+	t.Cleanup(func() { ln.Close() })
+
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	h2srv := &http.Server{
+		Handler:   httpproxy.NewConnectHandler(&transport.TCPDialer{}),
+		Protocols: protocols,
+	}
+	go func() { _ = h2srv.Serve(ln) }()
+	t.Cleanup(func() { h2srv.Close() })
+
+	verifySharedConn(t, func(dialer transport.StreamDialer) (ProxyRoundTripper, error) {
+		return NewH2ProxyTransport(dialer, ln.Addr().String(), WithPlainHTTP())
+	})
+}
+
+// verifySharedConn opens 3 concurrent tunnels through the transport that newTransport builds
+// and asserts that they all share 1 TCP connection to the proxy.
+func verifySharedConn(t *testing.T, newTransport func(transport.StreamDialer) (ProxyRoundTripper, error)) {
+	t.Helper()
+	tcpDialer := &transport.TCPDialer{}
+
 	// Wrap the dialer to count how many TCP connections are opened to the proxy.
 	var mu sync.Mutex
 	var dialCount int
@@ -312,15 +339,12 @@ func Test_ConnectClient_H2_TLS_Multiplexed(t *testing.T) {
 		return tcpDialer.DialStream(ctx, addr)
 	})
 
-	tr, err := NewH2ProxyTransport(countingDialer, proxyURL.Host,
-		WithTLSOptions(tls.WithCertVerifier(&tls.StandardCertVerifier{Roots: certPool})),
-	)
-	require.NoError(t, err, "NewH2ProxyTransport")
+	tr, err := newTransport(countingDialer)
+	require.NoError(t, err, "newTransport")
 
 	connClient, err := NewConnectClient(tr)
 	require.NoError(t, err, "NewConnectClient")
 
-	// Open 3 concurrent tunnels and assert they all share 1 TCP connection to the proxy.
 	targetSrv := newTargetSrv(t, "ignored")
 	t.Cleanup(targetSrv.Close)
 	targetURL, err := url.Parse(targetSrv.URL)
