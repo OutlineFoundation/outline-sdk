@@ -597,13 +597,15 @@ Pass a list of test URLs and a [strategy config](../examples/smart-proxy/config.
 to `NewSmartDialerOptions`. You can mix HTTPS URLs and bare domains in the same list.
 
 - For a bare domain, the Smart Proxy sends `HEAD /` over HTTPS. Any HTTP status works, including a redirect.
-- For an HTTPS URL, it sends a `GET` to the specified path and query. It accepts 2xx and 3xx responses and reads up to 32 KiB of the original response body. It does not follow redirects.
+- For an HTTPS URL, it sends a `GET` to the specified path and query. It accepts 2xx and 3xx responses and reads up to 32,768 bytes of the original response body. It does not follow redirects.
 
-If a connection stalls after 16 KiB, a small homepage can still load. To catch
-that failure, choose a public resource on your app's host that reliably returns
-at least 32 KiB without authentication or a redirect. A shorter complete response also passes.
-Use a DNS name on port 443 and omit credentials and fragments. Each candidate
-strategy may download the resource, so keep the list short.
+To detect connections that stall after 16 KB, choose a URL on your app's host
+that serves more than 16 KB without authentication or a redirect. A smaller
+response can pass the test before the connection stalls.
+Use a DNS name on port 443 and omit credentials and fragments.
+
+Each TLS or fallback strategy tests the URLs in parallel. Putting a bare domain
+first won't delay the download. Keep the list short to limit data use.
 
 #### Android (Kotlin)
 

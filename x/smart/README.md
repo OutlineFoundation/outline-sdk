@@ -139,12 +139,12 @@ the selected resolver before the dialer can skip fallback.
 - An HTTPS URL tests a `GET` with the given path and query. Use a DNS name on port 443, without credentials or a fragment. The response must be 2xx or 3xx. The test reads the original response body without following redirects.
 
 The GET test requests identity encoding and reads until the body ends or it
-receives 32 KiB. A read error or timeout fails the test. A shorter complete
+receives 32,768 bytes. A read error or timeout fails the test. A shorter complete
 response still passes.
 
 [Cloudflare reported](https://blog.cloudflare.com/russian-internet-users-are-unable-to-access-the-open-internet/)
 that some ISPs in Russia let users download only the first 16 KB of a web asset.
-To detect this kind of throttling, choose a URL that serves at least 32 KiB
+To detect this kind of throttling, choose a URL that serves more than 16 KB
 directly, without a redirect.
 
 In the [smart-proxy example](../examples/smart-proxy/), repeat `--test-urls`

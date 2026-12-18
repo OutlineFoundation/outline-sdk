@@ -53,8 +53,8 @@ type Finder interface {
 	// reaches every URL in testURLs. A bare domain expands to an HTTPS URL for
 	// the root path and keeps the HEAD check on port 443, which accepts
 	// any HTTP status. An HTTPS URL with a DNS name on port 443 tests a GET and
-	// requires a 2xx or 3xx response. It reads up to 32 KiB of the original body
-	// without following redirects. DNS tests use only the hostname.
+	// requires a 2xx or 3xx response. It reads up to 32,768 bytes of the original
+	// body without following redirects. DNS tests use only the hostname.
 	//
 	// NewDialer returns an error if no strategy succeeds. The returned dialer
 	// remains usable after ctx is canceled. Each connection uses the context

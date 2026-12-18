@@ -113,13 +113,13 @@ func TestURLHTTP(t *testing.T) {
 		wantErr string
 	}{
 		{"bare domain accepts redirect", "example.com", 301, 0, 0, false, ""},
-		{"complete", resource, 200, 32 << 10, 32 << 10, false, ""},
+		{"complete above cutoff", resource, 200, 20_000, 20_000, false, ""},
 		{"small but complete", resource, 200, 20, 20, false, ""},
-		{"truncated", resource, 200, 32 << 10, 16 << 10, false, "unexpected EOF"},
-		{"stalled", resource, 200, 32 << 10, 16 << 10, true, "context deadline exceeded"},
+		{"truncated", resource, 200, 20_000, 16_000, false, "unexpected EOF"},
+		{"stalled", resource, 200, 20_000, 16_000, true, "context deadline exceeded"},
 		{"stop at cap", resource, 200, 64 << 10, 32 << 10, true, ""},
 		{"redirect without following", resource, 302, 0, 0, false, ""},
-		{"truncated redirect body", resource, 302, 32 << 10, 16 << 10, false, "unexpected EOF"},
+		{"truncated redirect body", resource, 302, 20_000, 16_000, false, "unexpected EOF"},
 		{"not modified", resource, 304, 0, 0, false, ""},
 		{"last 3xx status", resource, 399, 0, 0, false, ""},
 		{"client error", resource, 400, 0, 0, false, "status 400"},

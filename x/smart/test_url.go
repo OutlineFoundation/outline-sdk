@@ -62,7 +62,7 @@ func (u testURL) domain() string {
 	return makeFullyQualified(u.Hostname())
 }
 
-// Read past the observed 16 KiB cutoff without downloading a large resource
+// Read past the observed 16 KB cutoff without downloading a large resource
 // in full for every strategy.
 const maxTestBodyBytes = 32 << 10
 
