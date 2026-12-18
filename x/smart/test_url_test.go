@@ -29,7 +29,26 @@ import (
 	"golang.getoutline.org/sdk/x/configurl"
 )
 
-func TestInvalidTestTargets(t *testing.T) {
+func TestParseTestURL(t *testing.T) {
+	for _, tc := range []struct {
+		input, wantURL, wantMethod string
+	}{
+		{"example.org", "https://example.org./", http.MethodHead},
+		{"example.org.", "https://example.org./", http.MethodHead},
+		{"https://example.org/", "https://example.org/", http.MethodGet},
+		{"https://example.org:443/a%2Fb?x=1", "https://example.org:443/a%2Fb?x=1", http.MethodGet},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			u, err := parseTestURL(tc.input)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantURL, u.String())
+			require.Equal(t, tc.wantMethod, u.method)
+			require.Equal(t, "example.org.", u.domain())
+		})
+	}
+}
+
+func TestInvalidTestURLs(t *testing.T) {
 	for _, input := range []string{
 		"", "example.org/path", "http://example.org", "https:///path",
 		"https://example.org:8443/", "https://127.0.0.1/", "https://[::1]/",
@@ -41,7 +60,7 @@ func TestInvalidTestTargets(t *testing.T) {
 			f, err := NewFinderConfig().SetCache(cache).New()
 			require.NoError(t, err)
 			_, err = f.NewDialer(t.Context(), []string{"example.org", input}, []byte(`fallback: [""]`))
-			require.ErrorContains(t, err, "invalid test target at index 1")
+			require.ErrorContains(t, err, "invalid test URL at index 1")
 			require.NotContains(t, err.Error(), "secret")
 			require.Zero(t, cache.gets.Load(), "validate before resuming a cached strategy")
 		})
@@ -69,7 +88,7 @@ func TestURLWithDNSOnlyConfig(t *testing.T) {
 	require.NotContains(t, logs.String(), "/file")
 }
 
-func TestTargetHTTP(t *testing.T) {
+func TestURLHTTP(t *testing.T) {
 	const resource = "https://example.com:443/a%2Fb?x=1&x=2"
 	for _, tc := range []struct {
 		name    string
@@ -90,9 +109,9 @@ func TestTargetHTTP(t *testing.T) {
 		{"error page", resource, 404, 0, 0, false, "status 404"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			target, err := parseTestTarget(tc.input)
+			u, err := parseTestURL(tc.input)
 			require.NoError(t, err)
-			require.Equal(t, "example.com.", target.domain)
+			require.Equal(t, "example.com.", u.domain())
 
 			requests := make(chan *http.Request, 1)
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -112,7 +131,7 @@ func TestTargetHTTP(t *testing.T) {
 			}))
 			defer server.Close()
 			cfg := server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
-			cfg.ServerName = target.request.URL.Hostname()
+			cfg.ServerName = u.Hostname()
 			conn, err := tls.Dial("tcp", server.Listener.Addr().String(), cfg)
 			require.NoError(t, err)
 			defer conn.Close()
@@ -124,7 +143,7 @@ func TestTargetHTTP(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), timeout)
 			defer cancel()
-			err = target.testHTTP(ctx, conn)
+			err = u.testHTTP(ctx, conn)
 			if tc.wantErr == "" {
 				require.NoError(t, err)
 				require.NoError(t, ctx.Err(), "must not drain the body after reaching the cap")

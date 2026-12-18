@@ -65,8 +65,8 @@ func main() {
 	addrFlag := flag.String("localAddr", "localhost:1080", "Local proxy address")
 	configFlag := flag.String("config", "config.yaml", "Address of the config file")
 	transportFlag := flag.String("transport", "", "The base transport for the connections")
-	var targetsFlag stringArrayFlagValue
-	flag.Var(&targetsFlag, "domain", "HTTPS URL or bare domain to test. Repeat for multiple targets.")
+	var testURLsFlag stringArrayFlagValue
+	flag.Var(&testURLsFlag, "domain", "HTTPS URL or bare domain to test. Repeat for multiple URLs.")
 	cacheFlag := flag.String("cacheFile", "", "The file used to cache strategies")
 
 	flag.Parse()
@@ -74,7 +74,7 @@ func main() {
 		debugLog = *log.New(os.Stderr, "", log.LstdFlags|log.Lmicroseconds|log.Lshortfile)
 	}
 
-	if len(targetsFlag) == 0 {
+	if len(testURLsFlag) == 0 {
 		log.Fatal("Must specify flag --domain")
 	}
 
@@ -139,7 +139,7 @@ func main() {
 	findCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	dialer, err := finder.NewDialer(findCtx, targetsFlag, strategyConfig)
+	dialer, err := finder.NewDialer(findCtx, testURLsFlag, strategyConfig)
 	if err != nil {
 		log.Fatalf("Failed to find dialer: %v", err)
 	}

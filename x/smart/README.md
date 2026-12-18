@@ -127,11 +127,11 @@ fallback:
 
 ### Using the Smart Dialer
 
-Create a `Finder` with `NewFinderConfig().New()` and pass the test targets and YAML config
+Create a `Finder` with `NewFinderConfig().New()` and pass the test URLs and YAML config
 to `NewDialer`. It returns a `transport.StreamDialer` that uses the selected strategy.
 
 DNS tests use just the hostnames. Each TLS or fallback candidate must pass all
-targets, including when resuming a cached strategy. With no `tls` entries,
+test URLs, including when resuming a cached strategy. With no `tls` entries,
 bare domains only test DNS. Explicit URLs still test the connection using
 the selected resolver before the dialer can skip fallback.
 
@@ -174,8 +174,8 @@ fallback:
   - ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTprSzdEdHQ0MkJLOE9hRjBKYjdpWGFK@1.2.3.4:9999/?outline=1
 `)
 
-targets := []string{"https://news.example.org/assets/probe.bin?v=1", "api.example.org"}
-dialer, err := finder.NewDialer(context.Background(), targets, configBytes)
+testURLs := []string{"https://news.example.org/assets/probe.bin?v=1", "api.example.org"}
+dialer, err := finder.NewDialer(context.Background(), testURLs, configBytes)
 if err != nil {
     // Handle error.
 }
@@ -239,7 +239,7 @@ func RegisterErrorConfig(opt *mobileproxy.SmartDialerOptions, name string) {
 
 func main() {
 	// ...
-	opts := mobileproxy.NewSmartDialerOptions(mobileproxy.NewListFromLines(*testTargetsFlag), *configFlag)
+	opts := mobileproxy.NewSmartDialerOptions(mobileproxy.NewListFromLines(*testURLsFlag), *configFlag)
 	opts.SetLogWriter(mobileproxy.NewStderrLogWriter())
 	RegisterErrorConfig(opts, "error")
   //...

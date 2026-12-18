@@ -122,7 +122,7 @@ fallback:
     - socks5://192.168.1.10:1080
 `)
 
-	testDomains := []string{"www.example.com", "example.com"}
+	testURLs := []string{"https://www.example.com/probe.bin?size=32768", "example.com"}
 
 	logBuffer := new(bytes.Buffer)
 	logger := log.New(logBuffer, "", log.LstdFlags)
@@ -157,7 +157,7 @@ fallback:
 	finder, err := finderConfig.New()
 	require.NoError(t, err)
 
-	_, err = finder.NewDialer(context.Background(), testDomains, configBytes)
+	_, err = finder.NewDialer(context.Background(), testURLs, configBytes)
 
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "could not find a working fallback: all tests failed")
@@ -170,10 +170,12 @@ fallback:
 		"🏃 running test: 'ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTprSzdEdHQ0MkJLOE9hRjBKYjdpWGFK@1.2.3.4:9999/?outline=1'",
 		"❌ Failed to create fallback[1]:",
 		"failed to start dialer",
-		// Test domains run in parallel, and the first failure suppresses the others' logs.
+		// URL tests run in parallel, and the first failure suppresses the others' logs.
 		"🏃 running test: 'socks5://192.168.1.10:1080'",
 	}
 	logContent := logBuffer.String()
+	require.NotContains(t, logContent, "probe.bin")
+	require.NotContains(t, logContent, "size=32768")
 	for _, expectedLog := range expectedLogs {
 		require.True(t, strings.Contains(logContent, expectedLog), "Expected log '%s' not found in: %s", expectedLog, logContent)
 	}

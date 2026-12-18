@@ -67,7 +67,7 @@ import psiphon.Psiphon
 
 // ...
 
-val testDomains = Mobileproxy.newListFromLines("www.google.com\ni.ytimg.com")
+val testURLs = Mobileproxy.newListFromLines("www.google.com\ni.ytimg.com")
 // You can get a Psiphon config from the Psiphon team at sponsor@psiphon.ca.
 val psiphonConfig = "<YOUR_PSIPHON_CONFIG_JSON_HERE>"
 val config = """
@@ -79,7 +79,7 @@ fallback:
   - {"psiphon": \(psiphonConfig)}
 """
 
-val options = Mobileproxy.newSmartDialerOptions(testDomains, config)
+val options = Mobileproxy.newSmartDialerOptions(testURLs, config)
 
 // Register Psiphon
 Psiphon.registerFallbackParser(options, "psiphon")
@@ -101,7 +101,7 @@ import Psiphon
 
 // ...
 
-let testDomains = MobileproxyNewListFromLines("www.google.com\ni.ytimg.com")
+let testURLs = MobileproxyNewListFromLines("www.google.com\ni.ytimg.com")
 // You can get a Psiphon config from the Psiphon team at sponsor@psiphon.ca.
 let psiphonConfig = "<YOUR_PSIPHON_CONFIG_JSON_HERE>"
 let config = """
@@ -113,7 +113,7 @@ fallback:
   - {"psiphon": \(psiphonConfig)}
 """
 
-let options = MobileproxyNewSmartDialerOptions(testDomains, config)
+let options = MobileproxyNewSmartDialerOptions(testURLs, config)
 
 // Register Psiphon
 PsiphonRegisterFallbackParser(options, "psiphon")
@@ -237,11 +237,11 @@ FOUNDATION_EXPORT MobileproxyStringList* _Nullable MobileproxyNewListFromLines(N
 /**
  * NewSmartStreamDialer automatically selects a DNS and TLS strategy to use, and return a [StreamDialer]
 that will use the selected strategy.
-It uses testDomain to find a strategy that works when accessing those domains.
+It accepts the same HTTPS URLs and bare domains as [NewSmartDialerOptions].
 The strategies to search are given in the searchConfig. An example can be found in
 https://github.com/OutlineFoundation/outline-sdk/blob/main/x/examples/smart-proxy/config.yaml
  */
-FOUNDATION_EXPORT MobileproxyStreamDialer* _Nullable MobileproxyNewSmartStreamDialer(MobileproxyStringList* _Nullable testDomains, NSString* _Nullable searchConfig, id<MobileproxyLogWriter> _Nullable logWriter, NSError* _Nullable* _Nullable error);
+FOUNDATION_EXPORT MobileproxyStreamDialer* _Nullable MobileproxyNewSmartStreamDialer(MobileproxyStringList* _Nullable testURLs, NSString* _Nullable searchConfig, id<MobileproxyLogWriter> _Nullable logWriter, NSError* _Nullable* _Nullable error);
 
 /**
  * NewStderrLogWriter creates a [LogWriter] that writes to the standard error output.
@@ -416,11 +416,11 @@ public abstract class Mobileproxy {
 	/**
 	 * NewSmartStreamDialer automatically selects a DNS and TLS strategy to use, and return a [StreamDialer]
 	 * that will use the selected strategy.
-	 * It uses testDomain to find a strategy that works when accessing those domains.
+	 * It accepts the same HTTPS URLs and bare domains as [NewSmartDialerOptions].
 	 * The strategies to search are given in the searchConfig. An example can be found in
 	 * https://github.com/OutlineFoundation/outline-sdk/blob/main/x/examples/smart-proxy/config.yaml
 	 */
-	public static native StreamDialer newSmartStreamDialer(StringList testDomains, String searchConfig, LogWriter logWriter) throws Exception;
+	public static native StreamDialer newSmartStreamDialer(StringList testURLs, String searchConfig, LogWriter logWriter) throws Exception;
 	/**
 	 * NewStderrLogWriter creates a [LogWriter] that writes to the standard error output.
 	 */
@@ -593,7 +593,7 @@ proxy.stop()
 
 ### Using the Smart Proxy
 
-Pass a list of test targets and a [strategy config](../examples/smart-proxy/config.yaml)
+Pass a list of test URLs and a [strategy config](../examples/smart-proxy/config.yaml)
 to `NewSmartDialerOptions`. You can mix HTTPS URLs and bare domains in the same list.
 
 - For a bare domain, the Smart Proxy sends `HEAD /` over HTTPS. Any HTTP status works, including a redirect.
@@ -608,8 +608,8 @@ strategy may download the resource, so keep the list short.
 #### Android (Kotlin)
 
 ```kotlin
-val targets = Mobileproxy.newListFromLines("https://news.example.org/assets/probe.bin?v=1\napi.example.org")
-val options = Mobileproxy.newSmartDialerOptions(targets, strategiesConfig)
+val testURLs = Mobileproxy.newListFromLines("https://news.example.org/assets/probe.bin?v=1\napi.example.org")
+val options = Mobileproxy.newSmartDialerOptions(testURLs, strategiesConfig)
 val dialer = options.newStreamDialer()
 val proxy = Mobileproxy.runProxy("localhost:0", dialer)
 // Configure your networking library using proxy.host() and proxy.port() or proxy.address().
@@ -620,8 +620,8 @@ proxy.stop(2)
 #### iOS (Swift)
 
 ```swift
-let targets = MobileproxyNewListFromLines("https://news.example.org/assets/probe.bin?v=1\napi.example.org")
-let options = MobileproxyNewSmartDialerOptions(targets, strategiesConfig)
+let testURLs = MobileproxyNewListFromLines("https://news.example.org/assets/probe.bin?v=1\napi.example.org")
+let options = MobileproxyNewSmartDialerOptions(testURLs, strategiesConfig)
 let dialer = try options?.newStreamDialer()
 ```
 
