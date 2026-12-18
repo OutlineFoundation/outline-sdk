@@ -1,6 +1,6 @@
 # Smart Dialer
 
-The **Smart Dialer** searches for a strategy that unblocks DNS and TLS for a given list of test domains. It takes a config describing multiple strategies to pick from.
+The **Smart Dialer** searches for a strategy that unblocks DNS and TLS for a list of HTTPS URLs and bare domains. It takes a config describing multiple strategies to pick from.
 
 ## YAML config for the Smart Dialer
 
@@ -127,7 +127,29 @@ fallback:
 
 ### Using the Smart Dialer
 
-To use the Smart Dialer, create a `Finder` with `NewFinderConfig().New()` and call the `NewDialer` method, passing in the list of test domains and the YAML config. The `NewDialer` method will return a `transport.StreamDialer` that can be used to create connections using the found strategy.
+Create a `Finder` with `NewFinderConfig().New()` and pass the test URLs and YAML config
+to `NewDialer`. It returns a `transport.StreamDialer` that uses the selected strategy.
+
+DNS tests use just the hostnames. Each TLS or fallback candidate must pass all
+test URLs, including when resuming a cached strategy. With no `tls` entries,
+bare domains only test DNS. Explicit URLs still test the connection using
+the selected resolver before the dialer can skip fallback.
+
+- A bare domain keeps the original `HEAD /` check on HTTPS port 443. Any HTTP status passes.
+- An HTTPS URL tests a `GET` with the given path and query. Use a DNS name on port 443, without credentials or a fragment. The response must be 2xx or 3xx. The test reads the original response body without following redirects.
+
+The GET test requests identity encoding and reads until the body ends or it
+receives 32,768 bytes. A read error or timeout fails the test. A shorter complete
+response still passes.
+
+[Cloudflare reported](https://blog.cloudflare.com/russian-internet-users-are-unable-to-access-the-open-internet/)
+that some ISPs in Russia let users download only the first 16 KB of a web asset.
+To detect this kind of throttling, choose a URL that serves more than 16 KB
+directly, without a redirect.
+
+In the [smart-proxy example](../examples/smart-proxy/), repeat `--test-urls`
+once per URL or bare domain. The deprecated `--domain` flag still works on its
+own. Using both flags is an error.
 
 `Finder` is an interface with a private implementation. Configure the registry,
 fallback parsers, and other settings before calling `New()`. The deprecated
@@ -160,7 +182,8 @@ fallback:
   - ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTprSzdEdHQ0MkJLOE9hRjBKYjdpWGFK@1.2.3.4:9999/?outline=1
 `)
 
-dialer, err := finder.NewDialer(context.Background(), []string{"www.google.com"}, configBytes)
+testURLs := []string{"https://news.example.org/assets/probe.bin?v=1", "api.example.org"}
+dialer, err := finder.NewDialer(context.Background(), testURLs, configBytes)
 if err != nil {
     // Handle error.
 }
@@ -224,7 +247,7 @@ func RegisterErrorConfig(opt *mobileproxy.SmartDialerOptions, name string) {
 
 func main() {
 	// ...
-  opts := mobileproxy.NewSmartDialerOptions(mobileproxy.NewListFromLines(*testDomainsFlag), *configFlag)
+	opts := mobileproxy.NewSmartDialerOptions(mobileproxy.NewListFromLines(*testURLsFlag), *configFlag)
 	opts.SetLogWriter(mobileproxy.NewStderrLogWriter())
 	RegisterErrorConfig(opts, "error")
   //...

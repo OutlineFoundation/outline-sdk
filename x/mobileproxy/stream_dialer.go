@@ -46,9 +46,9 @@ func NewStreamDialerFromConfig(transportConfig string) (*StreamDialer, error) {
 // SmartDialerOptions specifies the options for creating a "Smart Dialer".
 // A "Smart Dialer" automatically selects the best DNS/TLS strategy to connect to the internet.
 // Create options with NewSmartDialerOptions and finish configuring them before use.
-// The zero value has no test domains or config, but its setters are safe to call.
+// The zero value has no test URLs or config, but its setters are safe to call.
 type SmartDialerOptions struct {
-	testDomains     []string
+	testURLs        []string
 	config          []byte
 	registry        configurl.MutableRegistry
 	logWriter       io.Writer
@@ -58,14 +58,19 @@ type SmartDialerOptions struct {
 
 // NewSmartDialerOptions initializes the required options for creating a "Smart Dialer".
 //
-// `testDomains` are used to test connectivity for each DNS/TLS strategy.
-// `config` defines the strategies to test. For an example, see:
-// https://golang.getoutline.org/sdk/blob/main/x/examples/smart-proxy/config.yaml
-func NewSmartDialerOptions(testDomains *StringList, config string) *SmartDialerOptions {
+// testURLs can mix HTTPS URLs and bare domains. Use a direct HTTPS URL
+// on port 443 to GET a resource and read up to 32,768 bytes of its body.
+// The response must be 2xx or 3xx. Redirects are not followed. A bare domain keeps
+// the lightweight HEAD / check.
+// DNS tests use only the hostname.
+//
+// See https://github.com/OutlineFoundation/outline-sdk/blob/main/x/examples/smart-proxy/config.yaml
+// for an example of the strategy config.
+func NewSmartDialerOptions(testURLs *StringList, config string) *SmartDialerOptions {
 	return &SmartDialerOptions{
-		testDomains: testDomains.list,
-		config:      []byte(config),
-		registry:    configurl.NewDefaultRegistry(),
+		testURLs: testURLs.list,
+		config:   []byte(config),
+		registry: configurl.NewDefaultRegistry(),
 	}
 }
 
@@ -137,7 +142,7 @@ func (opt *SmartDialerOptions) NewStreamDialer() (*StreamDialer, error) {
 		return nil, fmt.Errorf("invalid smart dialer options: %w", err)
 	}
 
-	dialer, err := finder.NewDialer(context.Background(), opt.testDomains, opt.config)
+	dialer, err := finder.NewDialer(context.Background(), opt.testURLs, opt.config)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find dialer: %w", err)
 	}
@@ -146,13 +151,13 @@ func (opt *SmartDialerOptions) NewStreamDialer() (*StreamDialer, error) {
 
 // NewSmartStreamDialer automatically selects a DNS and TLS strategy to use, and returns a [StreamDialer]
 // that will use the selected strategy.
-// It uses testDomains to find a strategy that works when accessing those domains.
+// It accepts the same HTTPS URLs and bare domains as [NewSmartDialerOptions].
 // The strategies to search are given in the searchConfig. An example can be found in
 // https://golang.getoutline.org/sdk/x/examples/smart-proxy/config.yaml
 //
 // Deprecated: Use [SmartDialerOptions] NewStreamDialer instead.
-func NewSmartStreamDialer(testDomains *StringList, searchConfig string, logWriter LogWriter) (*StreamDialer, error) {
-	opt := NewSmartDialerOptions(testDomains, searchConfig)
+func NewSmartStreamDialer(testURLs *StringList, searchConfig string, logWriter LogWriter) (*StreamDialer, error) {
+	opt := NewSmartDialerOptions(testURLs, searchConfig)
 	opt.SetLogWriter(logWriter)
 	return opt.NewStreamDialer()
 }

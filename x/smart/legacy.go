@@ -103,6 +103,6 @@ func (f *StrategyFinder) newFinder() *finder {
 // NewDialer implements [Finder]. Changes to fields and fallback registrations
 // between calls affect subsequent searches. Previously returned dialers retain
 // their original bases.
-func (f *StrategyFinder) NewDialer(ctx context.Context, testDomains []string, config []byte) (transport.StreamDialer, error) {
-	return f.newFinder().NewDialer(ctx, testDomains, config)
+func (f *StrategyFinder) NewDialer(ctx context.Context, testURLs []string, config []byte) (transport.StreamDialer, error) {
+	return f.newFinder().NewDialer(ctx, testURLs, config)
 }
