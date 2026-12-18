@@ -122,7 +122,8 @@ fallback:
     - socks5://192.168.1.10:1080
 `)
 
-	testURLs := []string{"https://www.example.com/probe.bin?size=32768", "example.com"}
+	// These URLs are synthetic. The mock dialers fail before any HTTP request.
+	testURLs := []string{"https://assets.invalid/probe.bin?size=32768", "api.invalid"}
 
 	logBuffer := new(bytes.Buffer)
 	logger := log.New(logBuffer, "", log.LstdFlags)

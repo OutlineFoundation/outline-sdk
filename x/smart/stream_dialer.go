@@ -36,7 +36,7 @@ import (
 )
 
 // To test one strategy:
-// go run -C ./x/examples/smart-proxy/ . -v -localAddr=localhost:1080 --transport="" --domain www.rferl.org  --config=<(echo '{"dns": [{"https": {"name": "doh.sb"}}]}')
+// go run -C ./x/examples/smart-proxy/ . -v -localAddr=localhost:1080 --transport="" --test-urls www.rferl.org  --config=<(echo '{"dns": [{"https": {"name": "doh.sb"}}]}')
 
 // YAMLNode represents a parsed YAML node.
 type YAMLNode any
@@ -259,11 +259,15 @@ func (f *finder) testDialerURL(ctx context.Context, dialer transport.StreamDiale
 	testCtx, cancel := context.WithTimeout(ctx, f.testTimeout)
 	defer cancel()
 
+	// TCP Connection
+
 	testConn, err := dialer.DialStream(testCtx, testAddr)
 	if err != nil {
 		logCtx(ctx, "🏁 failed to dial: '%v' (domain: %v), duration=%v, dial_error=%v ❌\n", transportCfg, testDomain, time.Since(startTime), err)
 		return err
 	}
+
+	// TLS Connection
 
 	tlsConn := tls.Client(testConn, &tls.Config{ServerName: u.Hostname()})
 	defer tlsConn.Close()
@@ -272,6 +276,8 @@ func (f *finder) testDialerURL(ctx context.Context, dialer transport.StreamDiale
 		logCtx(ctx, "🏁 failed TLS handshake: '%v' (domain: %v), duration=%v, handshake=%v ❌\n", transportCfg, testDomain, time.Since(startTime), err)
 		return err
 	}
+
+	// HTTPS Request
 
 	if err := u.testHTTP(testCtx, tlsConn); err != nil {
 		logCtx(ctx, "🏁 failed HTTP test: '%v' (domain: %v), duration=%v, error=%v ❌\n", transportCfg, testDomain, time.Since(startTime), err)

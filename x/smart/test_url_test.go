@@ -48,6 +48,19 @@ func TestParseTestURL(t *testing.T) {
 	}
 }
 
+func TestDialerURLUsesPort443(t *testing.T) {
+	f := &finder{testTimeout: time.Second}
+	for _, input := range []string{"example.org", "https://example.org/file", "https://example.org:443/file"} {
+		t.Run(input, func(t *testing.T) {
+			u, err := parseTestURL(input)
+			require.NoError(t, err)
+			// namedDialer reports the address passed to DialStream without dialing.
+			err = f.testDialerURL(t.Context(), namedDialer("probe"), u, "")
+			require.EqualError(t, err, "probe@example.org.:443")
+		})
+	}
+}
+
 func TestInvalidTestURLs(t *testing.T) {
 	for _, input := range []string{
 		"", "example.org/path", "http://example.org", "https:///path",
