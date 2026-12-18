@@ -1,0 +1,104 @@
+// Copyright 2026 The Outline Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package smart
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/netip"
+	"strings"
+)
+
+// A testTarget is shared by all strategies in one search. Only the DNS lookup
+// and the dial address need a fully qualified name for an explicit URL.
+type testTarget struct {
+	domain  string
+	request *http.Request
+}
+
+func parseTestTarget(input string) (testTarget, error) {
+	method := http.MethodGet
+	if !strings.ContainsAny(input, ":/?#@") {
+		// Preserve the original HEAD request, including its fully qualified Host.
+		method = http.MethodHead
+		input = "https://" + makeFullyQualified(input)
+	}
+	req, err := http.NewRequest(method, input, nil)
+	if err != nil || req.URL.Scheme != "https" || req.URL.User != nil || req.URL.Fragment != "" {
+		// Parse errors can include the full URL, including sensitive query parameters.
+		return testTarget{}, errors.New("expected a domain or an HTTPS URL without credentials or fragment")
+	}
+	host := req.URL.Hostname()
+	_, ipErr := netip.ParseAddr(strings.TrimSuffix(host, "."))
+	if host == "" || host == "." || ipErr == nil {
+		return testTarget{}, errors.New("expected a DNS name")
+	}
+	if port := req.URL.Port(); port != "" && port != "443" {
+		return testTarget{}, errors.New("only HTTPS port 443 is supported")
+	}
+	if method == http.MethodGet {
+		req.Header.Set("Accept-Encoding", "identity")
+	}
+	return testTarget{domain: makeFullyQualified(host), request: req}, nil
+}
+
+// Read past the observed 16 KiB cutoff without downloading a large resource
+// in full for every strategy.
+const maxTestBodyBytes = 32 << 10
+
+func (t testTarget) testHTTP(ctx context.Context, conn *tls.Conn) error {
+	// Request.Write and ReadResponse don't observe the request context.
+	stop := context.AfterFunc(ctx, func() { conn.NetConn().Close() })
+	defer stop()
+
+	if err := t.request.Write(conn); err != nil {
+		return fmt.Errorf("writing HTTP request: %w", err)
+	}
+	reader := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(reader, t.request)
+	// A server can send informational responses such as 103 Early Hints
+	// before the response containing the resource.
+	for err == nil && resp.StatusCode < 200 && resp.StatusCode != http.StatusSwitchingProtocols {
+		resp.Body.Close()
+		resp, err = http.ReadResponse(reader, t.request)
+	}
+	if err != nil {
+		return fmt.Errorf("reading HTTP response: %w", err)
+	}
+	defer resp.Body.Close()
+	// Close the connection first so Body.Close can't drain an unbounded response.
+	defer conn.Close()
+
+	if t.request.Method == http.MethodHead {
+		// Many bare domains redirect. Any response shows the domain is reachable.
+		return nil
+	}
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
+	}
+	_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, maxTestBodyBytes))
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return fmt.Errorf("reading HTTP response body: %w", err)
+	}
+	return nil
+}

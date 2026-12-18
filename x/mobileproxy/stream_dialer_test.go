@@ -17,6 +17,7 @@ package mobileproxy_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -152,4 +153,25 @@ func TestSmartDialerReplacementRegistry(t *testing.T) {
 	base, err = configurl.NewFromConfig[transport.StreamDialer](context.Background(), opts.ConfigURLRegistry(), nil)
 	require.NoError(t, err)
 	require.IsType(t, &transport.TCPDialer{}, base)
+}
+
+func TestSmartDialerTestURL(t *testing.T) {
+	opts := mobileproxy.NewSmartDialerOptions(
+		mobileproxy.NewListFromLines("https://example.org/assets/test.bin?size=32768"),
+		`fallback: [""]`)
+	var logs strings.Builder
+	opts.SetLogWriter(&logs)
+	var address string
+	configurl.RegisterBase(opts.ConfigURLRegistry(), func(context.Context, configurl.Registry, *configurl.Config) (transport.StreamDialer, error) {
+		return transport.FuncStreamDialer(func(_ context.Context, addr string) (transport.StreamConn, error) {
+			address = addr
+			return nil, errors.New("test dial")
+		}), nil
+	})
+	_, err := opts.NewStreamDialer()
+	require.ErrorContains(t, err, "could not find a working fallback")
+	require.Equal(t, "example.org.:443", address)
+	require.Contains(t, logs.String(), "test dial")
+	require.NotContains(t, logs.String(), "/assets/")
+	require.NotContains(t, logs.String(), "size=")
 }

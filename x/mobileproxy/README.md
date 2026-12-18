@@ -593,21 +593,36 @@ proxy.stop()
 
 ### Using the Smart Proxy
 
-The Smart Proxy can automatically try multiple strategies to unblock access to the test domains you specify.
-You need to specify a strategy config in YAML format ([example](../examples/smart-proxy/config.yaml)). 
+Pass a list of test targets and a [strategy config](../examples/smart-proxy/config.yaml)
+to `NewSmartDialerOptions`. You can mix HTTPS URLs and bare domains in the same list.
 
-On Android, the Kotlin code would look like this:
+- For a bare domain, the Smart Proxy sends `HEAD /` over HTTPS. Any HTTP status works, including a redirect.
+- For an HTTPS URL, it sends a `GET` to the specified path and query. It requires a 2xx response and reads up to 32 KiB of the body. Redirects fail the test.
+
+If a connection stalls after 16 KiB, a small homepage can still load. To catch
+that failure, choose a public resource on your app's host that reliably returns
+at least 32 KiB without authentication. A shorter complete response also passes.
+Use a DNS name on port 443 and omit credentials and fragments. Each candidate
+strategy may download the resource, so keep the list short.
+
+#### Android (Kotlin)
+
 ```kotlin
-// Use port zero to let the system pick an open port for you.
-val testDomains = Mobileproxy.newListFromLines("www.youtube.com\ni.ytimg.com")
-val strategiesConfig = "..."  // Config YAML.
-val dialer = Mobileproxy.newSmartStreamDialer(testDomains, strategiesConfig, Mobileproxy.newStderrLogWriter())
-
+val targets = Mobileproxy.newListFromLines("https://news.example.org/assets/probe.bin?v=1\napi.example.org")
+val options = Mobileproxy.newSmartDialerOptions(targets, strategiesConfig)
+val dialer = options.newStreamDialer()
 val proxy = Mobileproxy.runProxy("localhost:0", dialer)
 // Configure your networking library using proxy.host() and proxy.port() or proxy.address().
 // ...
-// Stop running the proxy.
-proxy.stop()
+proxy.stop(2)
+```
+
+#### iOS (Swift)
+
+```swift
+let targets = MobileproxyNewListFromLines("https://news.example.org/assets/probe.bin?v=1\napi.example.org")
+let options = MobileproxyNewSmartDialerOptions(targets, strategiesConfig)
+let dialer = try options?.newStreamDialer()
 ```
 
 ## Configure your HTTP client or networking library
