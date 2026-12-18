@@ -105,8 +105,12 @@ func TestURLHTTP(t *testing.T) {
 		{"truncated", resource, 200, 32 << 10, 16 << 10, false, "unexpected EOF"},
 		{"stalled", resource, 200, 32 << 10, 16 << 10, true, "context deadline exceeded"},
 		{"stop at cap", resource, 200, 64 << 10, 32 << 10, true, ""},
-		{"redirect", resource, 302, 0, 0, false, "status 302"},
-		{"error page", resource, 404, 0, 0, false, "status 404"},
+		{"redirect without following", resource, 302, 0, 0, false, ""},
+		{"truncated redirect body", resource, 302, 32 << 10, 16 << 10, false, "unexpected EOF"},
+		{"not modified", resource, 304, 0, 0, false, ""},
+		{"last 3xx status", resource, 399, 0, 0, false, ""},
+		{"client error", resource, 400, 0, 0, false, "status 400"},
+		{"server error", resource, 500, 0, 0, false, "status 500"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			u, err := parseTestURL(tc.input)
@@ -115,9 +119,16 @@ func TestURLHTTP(t *testing.T) {
 
 			requests := make(chan *http.Request, 1)
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/redirected" {
+					t.Error("probe followed a redirect")
+					return
+				}
 				requests <- r
 				if tc.input == resource {
 					w.WriteHeader(http.StatusEarlyHints)
+				}
+				if tc.status == http.StatusFound {
+					w.Header().Set("Location", "/redirected")
 				}
 				w.Header().Set("Content-Length", strconv.Itoa(tc.length))
 				w.WriteHeader(tc.status)

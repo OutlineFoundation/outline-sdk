@@ -60,7 +60,8 @@ type SmartDialerOptions struct {
 //
 // testURLs can mix HTTPS URLs and bare domains. Use a direct HTTPS URL
 // on port 443 to GET a resource and read up to 32 KiB of its body. The response
-// must be 2xx. A bare domain keeps the lightweight HEAD / check.
+// must be 2xx or 3xx. Redirects are not followed. A bare domain keeps
+// the lightweight HEAD / check.
 // DNS tests use only the hostname.
 //
 // See https://github.com/OutlineFoundation/outline-sdk/blob/main/x/examples/smart-proxy/config.yaml

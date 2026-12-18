@@ -136,7 +136,7 @@ bare domains only test DNS. Explicit URLs still test the connection using
 the selected resolver before the dialer can skip fallback.
 
 - A bare domain keeps the original `HEAD /` check on HTTPS port 443. Any HTTP status passes.
-- An HTTPS URL tests a `GET` with the given path and query. Use a DNS name on port 443, without credentials or a fragment. The response must be 2xx. Redirects are not followed.
+- An HTTPS URL tests a `GET` with the given path and query. Use a DNS name on port 443, without credentials or a fragment. The response must be 2xx or 3xx. The test reads the original response body without following redirects.
 
 The GET test requests identity encoding and reads until the body ends or it
 receives 32 KiB. A read error or timeout fails the test. To detect connections

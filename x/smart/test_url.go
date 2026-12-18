@@ -97,7 +97,8 @@ func (u testURL) testHTTP(ctx context.Context, conn *tls.Conn) error {
 		// Many bare domains redirect. Any response shows the domain is reachable.
 		return nil
 	}
-	if resp.StatusCode/100 != 2 {
+	// Test the original response body even when the server redirects.
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusBadRequest {
 		return fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
 	}
 	_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, maxTestBodyBytes))
