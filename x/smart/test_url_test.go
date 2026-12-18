@@ -18,9 +18,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -99,6 +101,88 @@ func TestURLWithDNSOnlyConfig(t *testing.T) {
 	require.ErrorContains(t, err, "direct@192.0.2.42:443")
 	require.Contains(t, logs.String(), "(domain: example.org.)")
 	require.NotContains(t, logs.String(), "/file")
+}
+
+// localTLSDialer routes the probe to a local HTTPS server while preserving
+// the URL's hostname for TLS verification.
+type localTLSDialer string
+
+func (d localTLSDialer) DialStream(ctx context.Context, _ string) (transport.StreamConn, error) {
+	return (&transport.TCPDialer{}).DialStream(ctx, string(d))
+}
+
+func TestNewDialerReplacesCachedFallbackOnBodyFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		stall   bool
+		wantErr string
+	}{
+		{"stall after 16 KB", true, "context deadline exceeded"},
+		{"truncate after 16 KB", false, "unexpected EOF"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			roots := x509.NewCertPool()
+			newDialer := func(handler http.HandlerFunc) localTLSDialer {
+				server := httptest.NewTLSServer(handler)
+				t.Cleanup(server.Close)
+				roots.AddCert(server.Certificate())
+				return localTLSDialer(server.Listener.Addr().String())
+			}
+
+			body := make([]byte, 20_000)
+			var primaryRequests atomic.Int32
+			primary := newDialer(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+				if primaryRequests.Add(1) == 1 {
+					w.Write(body)
+					return
+				}
+				w.Write(body[:16_000])
+				if tc.stall {
+					w.(http.Flusher).Flush()
+					select {
+					case <-r.Context().Done():
+					case <-time.After(5 * time.Second):
+						t.Error("probe did not close the stalled connection")
+					}
+				}
+			})
+			backup := newDialer(func(w http.ResponseWriter, r *http.Request) {
+				w.Write(body)
+			})
+			dialers := map[string]localTLSDialer{"primary": primary, "backup": backup}
+			parser := func(_ context.Context, node YAMLNode) (transport.StreamDialer, string, error) {
+				name := node.(string)
+				return dialers[name], name, nil
+			}
+			cache := &memoryStrategyCache{}
+			var logs bytes.Buffer
+			f, err := NewFinderConfig().SetCache(cache).SetLogWriter(&logs).SetTestTimeout(time.Second).
+				RegisterFallbackParser("local", parser).New()
+			require.NoError(t, err)
+			f.(*finder).tlsRootCAs = roots
+
+			urls := []string{"https://example.com/probe"}
+			dialer, err := f.NewDialer(t.Context(), urls, []byte(`fallback: [{local: primary}]`))
+			require.NoError(t, err)
+			require.Equal(t, primary, dialer)
+			cached, ok := cache.Get(winningStrategyCacheKey)
+			require.True(t, ok)
+			require.YAMLEq(t, `fallback: [{local: primary}]`, string(cached))
+
+			// A fresh search would try the backup first. The cached primary must
+			// still be probed and fail before the backup can replace it.
+			logs.Reset()
+			dialer, err = f.NewDialer(t.Context(), urls, []byte(`fallback: [{local: backup}, {local: primary}]`))
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, primaryRequests.Load(), int32(2), "cached fallback must be retested")
+			require.Equal(t, backup, dialer)
+			require.Contains(t, logs.String(), tc.wantErr)
+			cached, ok = cache.Get(winningStrategyCacheKey)
+			require.True(t, ok)
+			require.YAMLEq(t, `fallback: [{local: backup}]`, string(cached))
+		})
+	}
 }
 
 func TestURLHTTP(t *testing.T) {

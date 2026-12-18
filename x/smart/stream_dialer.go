@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -67,6 +68,7 @@ type Finder interface {
 type finder struct {
 	registry        configurl.Registry
 	testTimeout     time.Duration
+	tlsRootCAs      *x509.CertPool // nil uses the system roots.
 	logWriter       io.Writer
 	cache           StrategyResultCache
 	fallbackParsers map[string]FallbackParser
@@ -269,7 +271,7 @@ func (f *finder) testDialerURL(ctx context.Context, dialer transport.StreamDiale
 
 	// TLS Connection
 
-	tlsConn := tls.Client(testConn, &tls.Config{ServerName: u.Hostname()})
+	tlsConn := tls.Client(testConn, &tls.Config{ServerName: u.Hostname(), RootCAs: f.tlsRootCAs})
 	defer tlsConn.Close()
 	err = tlsConn.HandshakeContext(testCtx)
 	if err != nil {
