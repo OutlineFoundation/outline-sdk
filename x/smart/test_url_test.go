@@ -21,6 +21,8 @@ import (
 	"crypto/x509"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -121,6 +123,17 @@ func TestNewDialerReplacesCachedFallbackOnBodyFailure(t *testing.T) {
 		{"truncate after 16 KB", false, "unexpected EOF"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// SetFallbackRoots changes trust for the whole process and can only
+			// be called once. Isolate each case from the rest of the suite.
+			if os.Getenv("SMART_TEST_LOCAL_ROOTS") != "1" {
+				cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+				cmd.Env = append(os.Environ(), "SMART_TEST_LOCAL_ROOTS=1",
+					"GODEBUG="+os.Getenv("GODEBUG")+",x509usefallbackroots=1")
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "%s", out)
+				return
+			}
+
 			roots := x509.NewCertPool()
 			newDialer := func(handler http.HandlerFunc) localTLSDialer {
 				server := httptest.NewTLSServer(handler)
@@ -160,7 +173,7 @@ func TestNewDialerReplacesCachedFallbackOnBodyFailure(t *testing.T) {
 			f, err := NewFinderConfig().SetCache(cache).SetLogWriter(&logs).SetTestTimeout(time.Second).
 				RegisterFallbackParser("local", parser).New()
 			require.NoError(t, err)
-			f.(*finder).tlsRootCAs = roots
+			x509.SetFallbackRoots(roots)
 
 			urls := []string{"https://example.com/probe"}
 			dialer, err := f.NewDialer(t.Context(), urls, []byte(`fallback: [{local: primary}]`))
@@ -201,7 +214,9 @@ func TestURLHTTP(t *testing.T) {
 		{"small but complete", resource, 200, 20, 20, false, ""},
 		{"truncated", resource, 200, 20_000, 16_000, false, "unexpected EOF"},
 		{"stalled", resource, 200, 20_000, 16_000, true, "context deadline exceeded"},
-		{"stop at cap", resource, 200, 64 << 10, 32 << 10, true, ""},
+		{"complete 64 KiB", resource, 200, 64 << 10, 64 << 10, false, ""},
+		{"truncated after 48 KiB", resource, 200, 64 << 10, 48 << 10, false, "unexpected EOF"},
+		{"stalled after 48 KiB", resource, 200, 64 << 10, 48 << 10, true, "context deadline exceeded"},
 		{"redirect without following", resource, 302, 0, 0, false, ""},
 		{"truncated redirect body", resource, 302, 20_000, 16_000, false, "unexpected EOF"},
 		{"not modified", resource, 304, 0, 0, false, ""},
@@ -243,10 +258,10 @@ func TestURLHTTP(t *testing.T) {
 			conn, err := tls.Dial("tcp", server.Listener.Addr().String(), cfg)
 			require.NoError(t, err)
 			defer conn.Close()
-			// Limit the test even if cancellation or the body cap regresses.
+			// Limit the test even if cancellation regresses.
 			require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
 			timeout := 2 * time.Second
-			if tc.stall && tc.wantErr != "" {
+			if tc.stall {
 				timeout = 250 * time.Millisecond
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), timeout)
@@ -254,7 +269,7 @@ func TestURLHTTP(t *testing.T) {
 			err = u.testHTTP(ctx, conn)
 			if tc.wantErr == "" {
 				require.NoError(t, err)
-				require.NoError(t, ctx.Err(), "must not drain the body after reaching the cap")
+				require.NoError(t, ctx.Err())
 			} else {
 				require.ErrorContains(t, err, tc.wantErr)
 			}

@@ -597,7 +597,7 @@ Pass a list of test URLs and a [strategy config](../examples/smart-proxy/config.
 to `NewSmartDialerOptions`. You can mix HTTPS URLs and bare domains in the same list.
 
 - For a bare domain, the Smart Proxy sends `HEAD /` over HTTPS. Any HTTP status works, including a redirect.
-- For an HTTPS URL, it sends a `GET` to the specified path and query. It accepts 2xx and 3xx responses and reads up to 32,768 bytes of the original response body. It does not follow redirects.
+- For an HTTPS URL, it sends a `GET` to the specified path and query. It accepts 2xx and 3xx responses and reads the entire original response body. It does not follow redirects.
 
 To detect connections that stall after 16 KB, choose a URL on your app's host
 that serves more than 16 KB without authentication or a redirect. A smaller

@@ -18,7 +18,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -54,7 +53,7 @@ type Finder interface {
 	// reaches every URL in testURLs. A bare domain expands to an HTTPS URL for
 	// the root path and keeps the HEAD check on port 443, which accepts
 	// any HTTP status. An HTTPS URL with a DNS name on port 443 tests a GET and
-	// requires a 2xx or 3xx response. It reads up to 32,768 bytes of the original
+	// requires a 2xx or 3xx response. It reads the entire original
 	// body without following redirects. DNS tests use only the hostname.
 	//
 	// NewDialer returns an error if no strategy succeeds. The returned dialer
@@ -68,7 +67,6 @@ type Finder interface {
 type finder struct {
 	registry        configurl.Registry
 	testTimeout     time.Duration
-	tlsRootCAs      *x509.CertPool // nil uses the system roots.
 	logWriter       io.Writer
 	cache           StrategyResultCache
 	fallbackParsers map[string]FallbackParser
@@ -271,7 +269,7 @@ func (f *finder) testDialerURL(ctx context.Context, dialer transport.StreamDiale
 
 	// TLS Connection
 
-	tlsConn := tls.Client(testConn, &tls.Config{ServerName: u.Hostname(), RootCAs: f.tlsRootCAs})
+	tlsConn := tls.Client(testConn, &tls.Config{ServerName: u.Hostname()})
 	defer tlsConn.Close()
 	err = tlsConn.HandshakeContext(testCtx)
 	if err != nil {

@@ -62,10 +62,6 @@ func (u testURL) domain() string {
 	return makeFullyQualified(u.Hostname())
 }
 
-// Read past the observed 16 KB cutoff without downloading a large resource
-// in full for every strategy.
-const maxTestBodyBytes = 32 << 10
-
 func (u testURL) testHTTP(ctx context.Context, conn *tls.Conn) error {
 	// Request.Write and ReadResponse don't observe the request context.
 	stop := context.AfterFunc(ctx, func() { conn.NetConn().Close() })
@@ -101,7 +97,7 @@ func (u testURL) testHTTP(ctx context.Context, conn *tls.Conn) error {
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusBadRequest {
 		return fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
 	}
-	_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, maxTestBodyBytes))
+	_, err = io.Copy(io.Discard, resp.Body)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

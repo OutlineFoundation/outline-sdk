@@ -138,9 +138,9 @@ the selected resolver before the dialer can skip fallback.
 - A bare domain keeps the original `HEAD /` check on HTTPS port 443. Any HTTP status passes.
 - An HTTPS URL tests a `GET` with the given path and query. Use a DNS name on port 443, without credentials or a fragment. The response must be 2xx or 3xx. The test reads the original response body without following redirects.
 
-The GET test requests identity encoding and reads until the body ends or it
-receives 32,768 bytes. A read error or timeout fails the test. A shorter complete
-response still passes.
+The GET test requests identity encoding and reads the entire body.
+A read error or timeout fails the test. Choose a resource small enough to
+download within the timeout on each strategy you test.
 
 [Cloudflare reported](https://blog.cloudflare.com/russian-internet-users-are-unable-to-access-the-open-internet/)
 that some ISPs in Russia let users download only the first 16 KB of a web asset.
