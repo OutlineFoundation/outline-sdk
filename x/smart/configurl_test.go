@@ -124,6 +124,11 @@ func (d *countingDNSDialer) DialPacket(ctx context.Context, _ string) (net.Conn,
 				Header: dnsmessage.ResourceHeader{Name: q.Name, Type: q.Type, Class: q.Class},
 				Body:   &dnsmessage.AResource{A: [4]byte{192, 0, 2, 42}},
 			}}
+		} else if q.Type == dnsmessage.TypeCNAME {
+			msg.Answers = []dnsmessage.Resource{{
+				Header: dnsmessage.ResourceHeader{Name: q.Name, Type: q.Type, Class: q.Class},
+				Body:   &dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName("alias.invalid.")},
+			}}
 		}
 		response, err := msg.Pack()
 		if err == nil {

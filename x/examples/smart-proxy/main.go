@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -45,6 +46,20 @@ func (v *stringArrayFlagValue) Set(value string) error {
 	return nil
 }
 
+func selectTestURLs(testURLs, domains []string, stderr io.Writer) ([]string, error) {
+	if len(domains) > 0 {
+		fmt.Fprintln(stderr, "Warning: --domain is deprecated. Use --test-urls instead.")
+		if len(testURLs) > 0 {
+			return nil, errors.New("cannot specify both --test-urls and --domain")
+		}
+		return domains, nil
+	}
+	if len(testURLs) == 0 {
+		return nil, errors.New("must specify --test-urls")
+	}
+	return testURLs, nil
+}
+
 func supportsHappyEyeballs(dialer transport.StreamDialer) bool {
 	// Some proxy protocols, most notably Shadowsocks, can't communicate connection success.
 	// Our shadowsocks.StreamDialer will return a connection successfully as long as it can
@@ -65,8 +80,9 @@ func main() {
 	addrFlag := flag.String("localAddr", "localhost:1080", "Local proxy address")
 	configFlag := flag.String("config", "config.yaml", "Address of the config file")
 	transportFlag := flag.String("transport", "", "The base transport for the connections")
-	var domainsFlag stringArrayFlagValue
-	flag.Var(&domainsFlag, "domain", "The test domains to find strategies.")
+	var testURLsFlag, domainsFlag stringArrayFlagValue
+	flag.Var(&testURLsFlag, "test-urls", "HTTPS URL or bare domain to test. Repeat for multiple URLs.")
+	flag.Var(&domainsFlag, "domain", "Deprecated. Use --test-urls instead.")
 	cacheFlag := flag.String("cacheFile", "", "The file used to cache strategies")
 
 	flag.Parse()
@@ -74,8 +90,9 @@ func main() {
 		debugLog = *log.New(os.Stderr, "", log.LstdFlags|log.Lmicroseconds|log.Lshortfile)
 	}
 
-	if len(domainsFlag) == 0 {
-		log.Fatal("Must specify flag --domain")
+	testURLs, err := selectTestURLs(testURLsFlag, domainsFlag, os.Stderr)
+	if err != nil {
+		log.Fatal(err)
 	}
 
 	if *configFlag == "" {
@@ -139,7 +156,7 @@ func main() {
 	findCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	dialer, err := finder.NewDialer(findCtx, domainsFlag, strategyConfig)
+	dialer, err := finder.NewDialer(findCtx, testURLs, strategyConfig)
 	if err != nil {
 		log.Fatalf("Failed to find dialer: %v", err)
 	}

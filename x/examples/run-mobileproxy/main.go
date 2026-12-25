@@ -47,13 +47,13 @@ func RegisterErrorConfig(opt *mobileproxy.SmartDialerOptions, name string) {
 
 func main() {
 	configFlag := flag.String("config", "", "Smart Dialer config")
-	testDomainsFlag := flag.String("domains", "", "The test domains to find strategies.")
+	testURLsFlag := flag.String("domains", "", "HTTPS URLs or bare domains to test, one per line.")
 	addrFlag := flag.String("localAddr", "localhost:8080", "Local proxy address")
 	urlProxyPrefixFlag := flag.String("proxyPath", "/proxy", "Path where to run the URL proxy. Set to empty (\"\") to disable it.")
 	flag.Parse()
 
 	// TODO(fortuna): add strategy cache.
-	opts := mobileproxy.NewSmartDialerOptions(mobileproxy.NewListFromLines(*testDomainsFlag), *configFlag)
+	opts := mobileproxy.NewSmartDialerOptions(mobileproxy.NewListFromLines(*testURLsFlag), *configFlag)
 	opts.SetLogWriter(mobileproxy.NewStderrLogWriter())
 	psiphon.RegisterFallbackParser(opts, "psiphon")
 	RegisterErrorConfig(opts, "error")

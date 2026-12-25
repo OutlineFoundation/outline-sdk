@@ -210,7 +210,7 @@ func TestDNSSkipsUnsupportedRegistryBases(t *testing.T) {
 			finder, err := NewFinderConfig().SetConfigURLRegistry(registry).SetLogWriter(&logs).New()
 			require.NoError(t, err)
 
-			// No test domains are needed to verify candidate selection without network access.
+			// Omit test URLs to verify candidate selection without network access.
 			dialer, err := finder.NewDialer(context.Background(), nil, []byte(config))
 			require.NoError(t, err)
 			base, err := configurl.NewFromConfig[transport.StreamDialer](context.Background(), registry, nil)

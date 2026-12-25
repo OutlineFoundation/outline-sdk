@@ -15,7 +15,6 @@
 package smart
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -37,7 +36,7 @@ import (
 )
 
 // To test one strategy:
-// go run -C ./x/examples/smart-proxy/ . -v -localAddr=localhost:1080 --transport="" --domain www.rferl.org  --config=<(echo '{"dns": [{"https": {"name": "doh.sb"}}]}')
+// go run -C ./x/examples/smart-proxy/ . -v -localAddr=localhost:1080 --transport="" --test-urls www.rferl.org  --config=<(echo '{"dns": [{"https": {"name": "doh.sb"}}]}')
 
 // YAMLNode represents a parsed YAML node.
 type YAMLNode any
@@ -51,11 +50,19 @@ type FallbackParser func(context.Context, YAMLNode) (dialer transport.StreamDial
 // searches; its configured registry, cache, and log writer must support that use.
 type Finder interface {
 	// NewDialer searches the YAML config for a DNS/TLS or fallback strategy that
-	// reaches every test domain, returning a dialer that uses the selected strategy.
-	// Test domains must have a TLS service on port 443. It returns an error if no
-	// strategy succeeds. The returned dialer remains usable after ctx is canceled;
-	// each connection uses the context passed to its DialStream call.
-	NewDialer(ctx context.Context, testDomains []string, config []byte) (transport.StreamDialer, error)
+	// reaches every entry in testURLs and returns a dialer that uses that strategy.
+	//
+	// Use DNS names that serve HTTPS on port 443 for TLS and fallback tests.
+	// A bare domain expands to an HTTPS URL for the root path. Its HEAD /
+	// check accepts any HTTP status.
+	// An explicit HTTPS URL requires a GET with a 2xx or 3xx response and a
+	// complete read of the original body. Redirects are not followed.
+	// DNS tests use only the hostname.
+	//
+	// NewDialer returns an error if no strategy succeeds. The returned dialer
+	// remains usable after ctx is canceled. Each connection uses the context
+	// passed to its DialStream call.
+	NewDialer(ctx context.Context, testURLs []string, config []byte) (transport.StreamDialer, error)
 }
 
 // finder holds the configuration prepared by FinderConfig.New. All search state
@@ -245,8 +252,10 @@ func (f *finder) dnsConfigToResolver(ctx context.Context, dnsConfig []dnsEntryCo
 	return rts, nil
 }
 
-// testDialerSingleDomain tests that a dialer is able to access a single test domain.
-func (f *finder) testDialerSingleDomain(ctx context.Context, dialer transport.StreamDialer, testDomain, transportCfg string) error {
+// testDialerURL checks whether the dialer can reach a single test URL.
+// The same timeout covers dialing, the TLS handshake and the HTTP exchange.
+func (f *finder) testDialerURL(ctx context.Context, dialer transport.StreamDialer, u testURL, transportCfg string) error {
+	testDomain := u.domain()
 	startTime := time.Now()
 
 	testAddr := net.JoinHostPort(testDomain, "443")
@@ -255,7 +264,7 @@ func (f *finder) testDialerSingleDomain(ctx context.Context, dialer transport.St
 	testCtx, cancel := context.WithTimeout(ctx, f.testTimeout)
 	defer cancel()
 
-	// Dial
+	// TCP Connection
 
 	testConn, err := dialer.DialStream(testCtx, testAddr)
 	if err != nil {
@@ -265,7 +274,7 @@ func (f *finder) testDialerSingleDomain(ctx context.Context, dialer transport.St
 
 	// TLS Connection
 
-	tlsConn := tls.Client(testConn, &tls.Config{ServerName: testDomain})
+	tlsConn := tls.Client(testConn, &tls.Config{ServerName: u.Hostname()})
 	defer tlsConn.Close()
 	err = tlsConn.HandshakeContext(testCtx)
 	if err != nil {
@@ -273,49 +282,36 @@ func (f *finder) testDialerSingleDomain(ctx context.Context, dialer transport.St
 		return err
 	}
 
-	// HTTPS Get
+	// HTTPS Request
 
-	req, err := http.NewRequestWithContext(testCtx, http.MethodHead, "https://"+testDomain, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create HTTP request: %w", err)
-	}
-
-	if err := req.Write(tlsConn); err != nil {
-		logCtx(ctx, "🏁 failed to write HTTP request: '%v' (domain: %v), duration=%v, error=%v ❌\n", transportCfg, testDomain, time.Since(startTime), err)
+	if err := u.testHTTP(testCtx, tlsConn); err != nil {
+		logCtx(ctx, "🏁 failed HTTP test: '%v' (domain: %v), duration=%v, error=%v ❌\n", transportCfg, testDomain, time.Since(startTime), err)
 		return err
 	}
-
-	resp, err := http.ReadResponse(bufio.NewReader(tlsConn), req)
-	if err != nil {
-		logCtx(ctx, "🏁 failed to read HTTP response: '%v' (domain: %v), duration=%v, error=%v ❌\n", transportCfg, testDomain, time.Since(startTime), err)
-		return err
-	}
-	defer resp.Body.Close()
-
-	// Many bare domains return i.e. 301 redirects, so we don't validate anything about the response here, just that the request succeeded.
 
 	logCtx(ctx, "🏁 success: '%v' (domain: %v), duration=%v, status=ok ✅\n", transportCfg, testDomain, time.Since(startTime))
 	return nil
 }
 
-// Test that a dialer is able to access all the given test domains. Returns nil if all tests succeed
-func (f *finder) testDialer(ctx context.Context, dialer transport.StreamDialer, testDomains []string, transportCfg string) error {
-	// Run tests for all the testDomains in parallel
+// testDialer returns nil only if the dialer can reach every test URL.
+func (f *finder) testDialer(ctx context.Context, dialer transport.StreamDialer, testURLs []testURL, transportCfg string) error {
 	var wg sync.WaitGroup
-	errCh := make(chan error, len(testDomains))
+	errCh := make(chan error, len(testURLs))
 	testCtx, cancelAll := context.WithCancel(ctx)
 	defer cancelAll()
 
-	wg.Add(len(testDomains))
-	for _, testDomain := range testDomains {
-		go func(testDomain string) {
+	// Run all URL tests in parallel. The first failure rules out this
+	// strategy, so cancel the remaining downloads.
+	wg.Add(len(testURLs))
+	for _, u := range testURLs {
+		go func() {
 			defer wg.Done()
-			err := f.testDialerSingleDomain(testCtx, dialer, testDomain, transportCfg)
+			err := f.testDialerURL(testCtx, dialer, u, transportCfg)
 			if err != nil {
 				cancelAll()
 				errCh <- err
 			}
-		}(testDomain)
+		}()
 	}
 
 	go func() {
@@ -371,7 +367,7 @@ func (f *finder) findDNS(ctx context.Context, testDomains []string, dnsConfig []
 }
 
 func (f *finder) findTLS(
-	ctx context.Context, testDomains []string, baseDialer transport.StreamDialer, tlsConfig []string,
+	ctx context.Context, testURLs []testURL, baseDialer transport.StreamDialer, tlsConfig []string,
 ) (transport.StreamDialer, string, error) {
 	if len(tlsConfig) == 0 {
 		return nil, "", errors.New("config for TLS is empty. Please specify at least one transport")
@@ -405,7 +401,7 @@ func (f *finder) findTLS(
 			return nil, fmt.Errorf("NewStreamDialer failed: %w", err)
 		}
 
-		err = f.testDialer(raceCtx, tlsDialer, testDomains, transportCfg)
+		err = f.testDialer(raceCtx, tlsDialer, testURLs, transportCfg)
 		if err != nil {
 			return nil, err
 		}
@@ -486,9 +482,9 @@ func makeConfigErrorSignature(ctx context.Context, config fallbackEntryConfig) s
 	return configSignature
 }
 
-// Return the fastest fallback dialer that is able to access all the testDomans
+// Return the fastest fallback dialer that can access all the test URLs.
 func (f *finder) findFallback(
-	ctx context.Context, testDomains []string, fallbackConfigs []fallbackEntryConfig,
+	ctx context.Context, testURLs []testURL, fallbackConfigs []fallbackEntryConfig,
 ) (transport.StreamDialer, fallbackEntryConfig, error) {
 	if len(fallbackConfigs) == 0 {
 		return nil, nil, errors.New("attempted to find fallback but no fallback configuration was specified")
@@ -507,7 +503,7 @@ func (f *finder) findFallback(
 			return nil, err
 		}
 
-		err = f.testDialer(raceCtx, dialer, testDomains, configSignature)
+		err = f.testDialer(raceCtx, dialer, testURLs, configSignature)
 		if err != nil {
 			return nil, err
 		}
@@ -524,8 +520,12 @@ func (f *finder) findFallback(
 
 // Attempts to create a new Dialer using only proxyless (DNS and TLS) strategies
 func (f *finder) newProxylessDialer(
-	ctx context.Context, testDomains []string, config configConfig,
+	ctx context.Context, testURLs []testURL, config configConfig,
 ) (transport.StreamDialer, *dnsEntryConfig, string, error) {
+	testDomains := make([]string, len(testURLs))
+	for i, u := range testURLs {
+		testDomains[i] = u.domain()
+	}
 	resolver, dnsConfig, err := f.findDNS(ctx, testDomains, config.DNS)
 	if err != nil {
 		return nil, nil, "", err
@@ -549,9 +549,22 @@ func (f *finder) newProxylessDialer(
 	}
 
 	if len(config.TLS) == 0 {
+		// Preserve DNS-only checks for bare domains. Explicit URLs still need
+		// to work over the selected DNS dialer before skipping fallback.
+		var explicitURLs []testURL
+		for _, u := range testURLs {
+			if u.method == http.MethodGet {
+				explicitURLs = append(explicitURLs, u)
+			}
+		}
+		if len(explicitURLs) > 0 {
+			if err := f.testDialer(ctx, dnsDialer, explicitURLs, ""); err != nil {
+				return nil, nil, "", fmt.Errorf("could not reach test URL: %w", err)
+			}
+		}
 		return dnsDialer, dnsConfig, "", nil
 	}
-	sd, tlsConfig, err := f.findTLS(ctx, testDomains, dnsDialer, config.TLS)
+	sd, tlsConfig, err := f.findTLS(ctx, testURLs, dnsDialer, config.TLS)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -660,7 +673,7 @@ func (t *turnOffWriter) TurnOff() {
 }
 
 // NewDialer implements [Finder].
-func (f *finder) NewDialer(ctx context.Context, testDomains []string, configBytes []byte) (transport.StreamDialer, error) {
+func (f *finder) NewDialer(ctx context.Context, testURLs []string, configBytes []byte) (transport.StreamDialer, error) {
 	// Set up logger for this session.
 	logWriter := &turnOffWriter{writer: f.logWriter}
 	ctx = context.WithValue(ctx, logWriterContextKey, logWriter)
@@ -672,17 +685,19 @@ func (f *finder) NewDialer(ctx context.Context, testDomains []string, configByte
 		return nil, err
 	}
 
-	// Make domain fully-qualified to prevent confusing domain search.
-	testDomains = append(make([]string, 0, len(testDomains)), testDomains...)
-	for di, domain := range testDomains {
-		testDomains[di] = makeFullyQualified(domain)
+	parsedURLs := make([]testURL, len(testURLs))
+	for i, input := range testURLs {
+		parsedURLs[i], err = parseTestURL(input)
+		if err != nil {
+			return nil, fmt.Errorf("invalid test URL at index %d: %w", i, err)
+		}
 	}
 
 	// Fast resume the winning strategy from the cache
 	if f.cache != nil {
 		rankedConfig, first2Try := f.rankStrategiesFromCache(logWriter, inputConfig)
 		if first2Try != nil {
-			if dialer, _, err := f.findFallback(ctx, testDomains, []fallbackEntryConfig{first2Try}); err == nil {
+			if dialer, _, err := f.findFallback(ctx, parsedURLs, []fallbackEntryConfig{first2Try}); err == nil {
 				return dialer, nil
 			}
 		}
@@ -691,12 +706,12 @@ func (f *finder) NewDialer(ctx context.Context, testDomains []string, configByte
 
 	// Find a working strategy and persist it to the cache
 	var winner winningConfig
-	dialer, dnsConf, tlsConf, err := f.newProxylessDialer(ctx, testDomains, inputConfig)
+	dialer, dnsConf, tlsConf, err := f.newProxylessDialer(ctx, parsedURLs, inputConfig)
 	if err == nil {
 		winner = newProxylessWinningConfig(dnsConf, tlsConf)
 	} else if inputConfig.Fallback != nil {
 		var fbConf fallbackEntryConfig
-		dialer, fbConf, err = f.findFallback(ctx, testDomains, inputConfig.Fallback)
+		dialer, fbConf, err = f.findFallback(ctx, parsedURLs, inputConfig.Fallback)
 		if err == nil {
 			winner = newFallbackWinningConfig(fbConf)
 		}
