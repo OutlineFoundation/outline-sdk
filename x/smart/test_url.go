@@ -27,8 +27,8 @@ import (
 	"strings"
 )
 
-// A testURL retains the HTTP method so a bare domain and an explicit
-// homepage URL can use different probes.
+// A testURL is shared by all strategies in one search. Keep the HTTP method
+// so a bare domain and an explicit homepage URL can use different probes.
 type testURL struct {
 	*url.URL
 	method string
@@ -57,7 +57,8 @@ func parseTestURL(input string) (testURL, error) {
 	return testURL{URL: u, method: method}, nil
 }
 
-// Use a fully qualified name for DNS and dialing without changing the URL.
+// Use a fully qualified name for DNS and dialing so the resolver won't append
+// local search domains. Preserve the explicit URL's hostname for TLS and HTTP.
 func (u testURL) domain() string {
 	return makeFullyQualified(u.Hostname())
 }
@@ -90,13 +91,16 @@ func (u testURL) testHTTP(ctx context.Context, conn *tls.Conn) error {
 	defer conn.Close()
 
 	if u.method == http.MethodHead {
-		// Many bare domains redirect. Any response shows the domain is reachable.
+		// Many bare domains return a 301 redirect. For a HEAD probe, any
+		// HTTP status shows the domain is reachable.
 		return nil
 	}
 	// Test the original response body even when the server redirects.
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusBadRequest {
 		return fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
 	}
+	// Some networks let the first 16 KB through and then stall. The cutoff
+	// varies, so read the entire resource the caller chose for this test.
 	_, err = io.Copy(io.Discard, resp.Body)
 	if ctx.Err() != nil {
 		return ctx.Err()

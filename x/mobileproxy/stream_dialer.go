@@ -58,14 +58,15 @@ type SmartDialerOptions struct {
 
 // NewSmartDialerOptions initializes the required options for creating a "Smart Dialer".
 //
-// testURLs can mix HTTPS URLs and bare domains. Use a direct HTTPS URL
+// testURLs lists the targets used to check connectivity for each strategy.
+// It can mix HTTPS URLs and bare domains. Use a direct HTTPS URL
 // on port 443 to GET a resource and read its entire body.
 // The response must be 2xx or 3xx. Redirects are not followed. A bare domain keeps
 // the lightweight HEAD / check.
 // DNS tests use only the hostname.
 //
-// See https://github.com/OutlineFoundation/outline-sdk/blob/main/x/examples/smart-proxy/config.yaml
-// for an example of the strategy config.
+// config defines the strategies to test in YAML. For an example, see
+// https://github.com/OutlineFoundation/outline-sdk/blob/main/x/examples/smart-proxy/config.yaml
 func NewSmartDialerOptions(testURLs *StringList, config string) *SmartDialerOptions {
 	return &SmartDialerOptions{
 		testURLs: testURLs.list,
@@ -151,7 +152,8 @@ func (opt *SmartDialerOptions) NewStreamDialer() (*StreamDialer, error) {
 
 // NewSmartStreamDialer automatically selects a DNS and TLS strategy to use, and returns a [StreamDialer]
 // that will use the selected strategy.
-// It accepts the same HTTPS URLs and bare domains as [NewSmartDialerOptions].
+// It uses testURLs to find a strategy that can reach all the specified HTTPS URLs
+// and bare domains. See [NewSmartDialerOptions] for how each entry is tested.
 // The strategies to search are given in the searchConfig. An example can be found in
 // https://golang.getoutline.org/sdk/x/examples/smart-proxy/config.yaml
 //

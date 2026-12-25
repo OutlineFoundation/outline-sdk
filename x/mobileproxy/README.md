@@ -237,7 +237,8 @@ FOUNDATION_EXPORT MobileproxyStringList* _Nullable MobileproxyNewListFromLines(N
 /**
  * NewSmartStreamDialer automatically selects a DNS and TLS strategy to use, and return a [StreamDialer]
 that will use the selected strategy.
-It accepts the same HTTPS URLs and bare domains as [NewSmartDialerOptions].
+It uses testURLs to find a strategy that can reach all the specified HTTPS URLs
+and bare domains. See [NewSmartDialerOptions] for how each entry is tested.
 The strategies to search are given in the searchConfig. An example can be found in
 https://github.com/OutlineFoundation/outline-sdk/blob/main/x/examples/smart-proxy/config.yaml
  */
@@ -416,7 +417,8 @@ public abstract class Mobileproxy {
 	/**
 	 * NewSmartStreamDialer automatically selects a DNS and TLS strategy to use, and return a [StreamDialer]
 	 * that will use the selected strategy.
-	 * It accepts the same HTTPS URLs and bare domains as [NewSmartDialerOptions].
+	 * It uses testURLs to find a strategy that can reach all the specified HTTPS URLs
+	 * and bare domains. See [NewSmartDialerOptions] for how each entry is tested.
 	 * The strategies to search are given in the searchConfig. An example can be found in
 	 * https://github.com/OutlineFoundation/outline-sdk/blob/main/x/examples/smart-proxy/config.yaml
 	 */
@@ -611,11 +613,14 @@ first won't delay the download. Keep the list short to limit data use.
 
 ```kotlin
 val testURLs = Mobileproxy.newListFromLines("https://news.example.org/assets/probe.bin?v=1\napi.example.org")
+// strategiesConfig is the YAML config listing the strategies to try.
 val options = Mobileproxy.newSmartDialerOptions(testURLs, strategiesConfig)
 val dialer = options.newStreamDialer()
+// Use port zero to let the system pick an open port for you.
 val proxy = Mobileproxy.runProxy("localhost:0", dialer)
 // Configure your networking library using proxy.host() and proxy.port() or proxy.address().
 // ...
+// Stop the proxy after the last request, allowing two seconds for shutdown.
 proxy.stop(2)
 ```
 
@@ -623,6 +628,7 @@ proxy.stop(2)
 
 ```swift
 let testURLs = MobileproxyNewListFromLines("https://news.example.org/assets/probe.bin?v=1\napi.example.org")
+// strategiesConfig is the YAML config listing the strategies to try.
 let options = MobileproxyNewSmartDialerOptions(testURLs, strategiesConfig)
 let dialer = try options?.newStreamDialer()
 ```

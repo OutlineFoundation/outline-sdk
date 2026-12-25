@@ -50,11 +50,14 @@ type FallbackParser func(context.Context, YAMLNode) (dialer transport.StreamDial
 // searches; its configured registry, cache, and log writer must support that use.
 type Finder interface {
 	// NewDialer searches the YAML config for a DNS/TLS or fallback strategy that
-	// reaches every URL in testURLs. A bare domain expands to an HTTPS URL for
-	// the root path and keeps the HEAD check on port 443, which accepts
-	// any HTTP status. An HTTPS URL with a DNS name on port 443 tests a GET and
-	// requires a 2xx or 3xx response. It reads the entire original
-	// body without following redirects. DNS tests use only the hostname.
+	// reaches every entry in testURLs and returns a dialer that uses that strategy.
+	//
+	// Use DNS names that serve HTTPS on port 443 for TLS and fallback tests.
+	// A bare domain expands to an HTTPS URL for the root path. Its HEAD /
+	// check accepts any HTTP status.
+	// An explicit HTTPS URL requires a GET with a 2xx or 3xx response and a
+	// complete read of the original body. Redirects are not followed.
+	// DNS tests use only the hostname.
 	//
 	// NewDialer returns an error if no strategy succeeds. The returned dialer
 	// remains usable after ctx is canceled. Each connection uses the context
@@ -249,6 +252,8 @@ func (f *finder) dnsConfigToResolver(ctx context.Context, dnsConfig []dnsEntryCo
 	return rts, nil
 }
 
+// testDialerURL checks whether the dialer can reach a single test URL.
+// The same timeout covers dialing, the TLS handshake and the HTTP exchange.
 func (f *finder) testDialerURL(ctx context.Context, dialer transport.StreamDialer, u testURL, transportCfg string) error {
 	testDomain := u.domain()
 	startTime := time.Now()
@@ -288,13 +293,15 @@ func (f *finder) testDialerURL(ctx context.Context, dialer transport.StreamDiale
 	return nil
 }
 
-// testDialer tests all URLs in parallel and fails as soon as one fails.
+// testDialer returns nil only if the dialer can reach every test URL.
 func (f *finder) testDialer(ctx context.Context, dialer transport.StreamDialer, testURLs []testURL, transportCfg string) error {
 	var wg sync.WaitGroup
 	errCh := make(chan error, len(testURLs))
 	testCtx, cancelAll := context.WithCancel(ctx)
 	defer cancelAll()
 
+	// Run all URL tests in parallel. The first failure rules out this
+	// strategy, so cancel the remaining downloads.
 	wg.Add(len(testURLs))
 	for _, u := range testURLs {
 		go func() {
