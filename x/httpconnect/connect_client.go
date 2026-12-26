@@ -95,10 +95,21 @@ func (cc *ConnectClient) DialStream(ctx context.Context, remoteAddr string) (tra
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 	req.ContentLength = -1 // -1 means length unknown
+	// Allows the transport to retry a CONNECT that the proxy did not process, e.g. HTTP/2 REFUSED_STREAM.
+	// The transport closes the pipe of the failed attempt, so each retry needs a new one. No tunnel data is lost,
+	// since nothing can be written to the tunnel before DialStream returns.
+	req.GetBody = func() (io.ReadCloser, error) {
+		reqReader, reqWriter = net.Pipe()
+		return reqReader, nil
+	}
 	mergeHeaders(req.Header, cc.headers)
 
 	hc := http.Client{
 		Transport: cc.proxyRT,
+		// With GetBody set, the client would otherwise follow 307 and 308 redirects.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 
 	resp, err := hc.Do(req)
