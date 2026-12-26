@@ -19,6 +19,7 @@
 package httpconnect
 
 import (
+	"bytes"
 	"context"
 	stdTLS "crypto/tls"
 	"crypto/x509"
@@ -30,13 +31,16 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/quic-go/quic-go/http3"
 	"github.com/stretchr/testify/require"
 	"golang.getoutline.org/sdk/transport"
 	"golang.getoutline.org/sdk/transport/tls"
 	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/hpack"
 
 	"golang.getoutline.org/sdk/x/httpproxy"
 )
@@ -343,6 +347,137 @@ func Test_ConnectClient_H2_TLS_Multiplexed(t *testing.T) {
 	mu.Unlock()
 
 	verifyTunnel(t, connClient)
+}
+
+// Test_ConnectClient_H2_RefusedStream verifies that a CONNECT refused with REFUSED_STREAM is retried,
+// and that the returned connection is attached to the retried stream.
+func Test_ConnectClient_H2_RefusedStream(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		newTransport func(transport.StreamDialer, string, ...TransportOption) (ProxyRoundTripper, error)
+	}{
+		{name: "H2ProxyTransport", newTransport: NewH2ProxyTransport},
+		{name: "HTTPProxyTransport", newTransport: NewHTTPProxyTransport},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			tlsCert, certPool := tlsCertPool(t)
+			ln, err := stdTLS.Listen("tcp", "127.0.0.1:0", &stdTLS.Config{
+				Certificates: []stdTLS.Certificate{tlsCert},
+				NextProtos:   []string{"h2"},
+			})
+			require.NoError(t, err, "Listen")
+			t.Cleanup(func() { ln.Close() })
+
+			go func() {
+				var refused atomic.Bool
+				for {
+					conn, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					go serveH2EchoRefusingFirst(conn, &refused)
+				}
+			}()
+
+			tr, err := tt.newTransport(&transport.TCPDialer{}, ln.Addr().String(),
+				WithTLSOptions(
+					tls.WithCertVerifier(&tls.StandardCertVerifier{Roots: certPool}),
+					tls.WithALPN([]string{"h2"}),
+				),
+			)
+			require.NoError(t, err, "newTransport")
+
+			connClient, err := NewConnectClient(tr)
+			require.NoError(t, err, "NewConnectClient")
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			conn, err := connClient.DialStream(ctx, "example.com:443")
+			require.NoError(t, err, "DialStream")
+			defer conn.Close()
+			require.NoError(t, conn.SetDeadline(time.Now().Add(10*time.Second)))
+
+			want := []byte("hello")
+			_, err = conn.Write(want)
+			require.NoError(t, err, "Write")
+			got := make([]byte, len(want))
+			_, err = io.ReadFull(conn, got)
+			require.NoError(t, err, "ReadFull")
+			require.Equal(t, want, got)
+		})
+	}
+}
+
+// serveH2EchoRefusingFirst speaks raw HTTP/2 on conn. It resets the first stream it sees with REFUSED_STREAM,
+// unless refused is already set, and answers later streams with a 200 that echoes the request body.
+func serveH2EchoRefusingFirst(conn net.Conn, refused *atomic.Bool) {
+	defer conn.Close()
+	if _, err := io.ReadFull(conn, make([]byte, len(http2.ClientPreface))); err != nil {
+		return
+	}
+	framer := http2.NewFramer(conn, conn)
+	if err := framer.WriteSettings(); err != nil {
+		return
+	}
+	for {
+		frame, err := framer.ReadFrame()
+		if err != nil {
+			return
+		}
+		switch f := frame.(type) {
+		case *http2.SettingsFrame:
+			if !f.IsAck() {
+				err = framer.WriteSettingsAck()
+			}
+		case *http2.HeadersFrame:
+			if refused.CompareAndSwap(false, true) {
+				err = framer.WriteRSTStream(f.StreamID, http2.ErrCodeRefusedStream)
+				break
+			}
+			var headers bytes.Buffer
+			_ = hpack.NewEncoder(&headers).WriteField(hpack.HeaderField{Name: ":status", Value: "200"})
+			err = framer.WriteHeaders(http2.HeadersFrameParam{
+				StreamID:      f.StreamID,
+				BlockFragment: headers.Bytes(),
+				EndHeaders:    true,
+			})
+		case *http2.DataFrame:
+			err = framer.WriteData(f.StreamID, f.StreamEnded(), f.Data())
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// Test_ConnectClient_RedirectNotFollowed verifies that a redirect from the proxy fails the dial
+// instead of being followed.
+func Test_ConnectClient_RedirectNotFollowed(t *testing.T) {
+	t.Parallel()
+
+	var requests atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			w.Header().Set("Location", "http://example.com:443")
+			w.WriteHeader(http.StatusTemporaryRedirect)
+		}
+	}))
+	t.Cleanup(proxySrv.Close)
+
+	tr, err := NewHTTPProxyTransport(&transport.TCPDialer{}, proxySrv.Listener.Addr().String(), WithPlainHTTP())
+	require.NoError(t, err, "NewHTTPProxyTransport")
+
+	connClient, err := NewConnectClient(tr)
+	require.NoError(t, err, "NewConnectClient")
+
+	_, err = connClient.DialStream(context.Background(), "example.com:443")
+	require.ErrorContains(t, err, "unexpected status code: 307")
+	require.EqualValues(t, 1, requests.Load())
 }
 
 // Test_ConnectClient_H3_QUIC verifies tunneling over HTTP/3, where CONNECT streams
